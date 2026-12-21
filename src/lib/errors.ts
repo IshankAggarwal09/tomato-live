@@ -49,3 +49,15 @@ export class ValidationError extends AppError {
     super({ code: 'VALIDATION_ERROR', message, statusCode: 422, details });
   }
 }
+
+export class UnauthorizedError extends AppError {
+  constructor(message = 'Authentication required.') {
+    super({ code: 'UNAUTHORIZED', message, statusCode: 401 });
+  }
+}
+
+export class ForbiddenError extends AppError {
+  constructor(message = 'You do not have permission to access this resource.') {
+    super({ code: 'FORBIDDEN', message, statusCode: 403 });
+  }
+}

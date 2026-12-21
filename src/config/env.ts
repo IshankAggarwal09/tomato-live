@@ -19,6 +19,15 @@ const envSchema = z.object({
   DB_CONNECTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(60000).default(5000),
   DB_IDLE_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(30000),
   DB_SSL: z.enum(['true', 'false', 'require']).default('false'),
+
+  JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters').optional(),
+  JWT_ISSUER: z.string().trim().min(1).default('tomato-live'),
+  JWT_AUDIENCE: z.string().trim().min(1).default('tomato-live-api'),
+  JWT_EXPIRES_IN: z.string().trim().min(1).default('2h'),
+  ENABLE_EVAL: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
 });
 
 export type Env = z.infer<typeof envSchema>;
