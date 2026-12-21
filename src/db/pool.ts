@@ -10,7 +10,10 @@ export function buildPoolConfig(config: Env, connectionStringOverride?: string):
     throw new Error('DATABASE_URL is not configured');
   }
 
-  const useSsl = config.DB_SSL === 'true' || config.DB_SSL === 'require';
+  const useSsl =
+    config.DB_SSL === 'true' ||
+    config.DB_SSL === 'require' ||
+    connectionString.includes('sslmode=require');
 
   return {
     connectionString,

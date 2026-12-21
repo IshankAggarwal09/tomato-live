@@ -27,19 +27,7 @@ export function createApp(config: Env): Express {
     }),
   );
 
-  // Relax CSP for Swagger UI inline scripts/styles while keeping Helmet defaults elsewhere.
-  app.use(
-    helmet({
-      contentSecurityPolicy: {
-        directives: {
-          defaultSrc: ["'self'"],
-          scriptSrc: ["'self'", "'unsafe-inline'"],
-          styleSrc: ["'self'", "'unsafe-inline'"],
-          imgSrc: ["'self'", 'data:'],
-        },
-      },
-    }),
-  );
+  app.use(helmet());
 
   const allowedOrigins = config.CORS_ORIGIN.split(',').map((origin) => origin.trim());
   app.use(
@@ -106,7 +94,21 @@ export function createApp(config: Env): Express {
     res.status(200).json(openApiSpec);
   });
 
-  app.use('/docs', swaggerUi.serve, swaggerUi.setup(openApiSpec));
+  app.use(
+    '/docs',
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'", "'unsafe-inline'"],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          imgSrc: ["'self'", 'data:'],
+        },
+      },
+    }),
+    swaggerUi.serve,
+    swaggerUi.setup(openApiSpec),
+  );
 
   if (config.DATABASE_URL) {
     const pool = getPool(config);
