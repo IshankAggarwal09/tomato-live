@@ -2,36 +2,32 @@
 
 ## Current Development Phase
 
-**Phase 1: Project Foundation** — Completed.
+**Phase 2: Database Infrastructure and Data Model** — Completed & Verified.
 
 ## Completed Tasks
 
-- Initialized Git (`main`), `package.json` (`tomato-live`, ESM, Node 24), TypeScript (`strict`, `NodeNext`).
-- Configured Zod environment validation (`src/config/env.ts`) and `.env.example`.
-- Configured Pino structured logging with header redaction (`src/lib/logger.ts`).
-- Implemented `AppError` hierarchy (`src/lib/errors.ts`), `requestIdMiddleware`, `notFoundHandler`, and `errorHandler`.
-- Configured Helmet, CORS, and `express.json` with `rawBody` capture for future webhook verification.
-- Implemented `GET /`, `GET /healthz`, `GET /openapi.json`, and `GET /docs` (Swagger UI).
-- Separated `createApp()` (`src/app.ts`) from local server startup & graceful shutdown (`src/server.ts`).
-- Configured ESLint, Prettier, Vitest, Supertest, and GitHub Actions CI (`.github/workflows/ci.yml`).
-- Created project documentation (`AGENTS.md`, `README.md`, `ARCHITECTURE.md`, `docs/*`).
+- **Phase 1:** Express 5 foundation, Zod env, Pino logging, `AppError`, OpenAPI/Swagger UI, Vitest/Supertest, CI, docs.
+- **Phase 2:**
+  - Added `compose.yaml` with `postgis/postgis:16-3.4` (`db` and isolated `db-test` services, `arm64` compatible).
+  - Extended Zod env validation (`DATABASE_URL`, `DIRECT_DATABASE_URL`, `TEST_DATABASE_URL`, `DB_POOL_MAX`, `DB_CONNECTION_TIMEOUT_MS`, `DB_IDLE_TIMEOUT_MS`, `DB_SSL`).
+  - Implemented `src/db/pool.ts`, `src/db/query.ts`, `src/db/transaction.ts`, `src/db/health.ts`, and `src/db/migrate.ts`.
+  - Added `GET /readyz` endpoint and OpenAPI documentation.
+  - Created `migrations/001_init_schema.up.sql` & `.down.sql` with all core tables, PostGIS GiST indexes, and the 3 rider offer invariants.
+  - Implemented `findNearbyEligibleRiders` PostGIS query (`src/db/queries/nearbyRiders.ts`).
+  - Added `tests/integration/database.test.ts` and updated `.github/workflows/ci.yml` with a PostGIS service container.
+  - Created `docs/DATABASE.md`.
 
 ## Pending Tasks
 
-- Phase 2: Docker Compose + PostgreSQL/PostGIS + migrations + M1 (Auth & Roles) + Eval actors.
-- Phase 3: M2 (Order Management & Idempotency) + M6 (Payment Webhook).
-- Phase 4: M3 (Rider Location Store) + M4 (Async Dispatch Worker).
-- Phase 5: M5 (SSE Live Tracking) + M7 (AI Support).
+- Phase 3: M1 (JWT Authentication & RBAC) + `POST /api/eval/actors`.
+- Phase 4: M2 (Order Management & Idempotency) + M6 (Payment Webhook).
+- Phase 5: M3 (Rider Location Store) + M4 (Async Dispatch Worker).
+- Phase 6: M5 (SSE Live Tracking) + M7 (AI Support).
 
 ## Known Issues
 
 None.
 
-## Technical Decisions
-
-- Used `NodeNext` module resolution with `.js` import extensions for native Node 24 ESM compatibility.
-- Captured `req.rawBody` in `express.json({ verify })` so future HMAC-SHA256 webhook verification works without re-reading the stream.
-
 ## Recommended Next Task
 
-**Phase 2:** Set up Docker Compose with PostgreSQL + PostGIS, version-controlled SQL migrations, `pg` connection pool, M1 (JWT Authentication & RBAC), and `POST /api/eval/actors`.
+Proceed to **Phase 3 (M1 Auth & Eval Actors)**.
