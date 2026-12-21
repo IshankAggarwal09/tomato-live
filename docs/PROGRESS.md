@@ -1,33 +1,35 @@
 # Project Progress
 
-## Current Development Phase
+## Day 1 Completion Summary — 21 December 2026
 
-**Phase 3: M1 Authentication, RBAC & Evaluation Actor Creation** — Completed & Verified.
+**Status:** Phases 1, 2, 3, and Production Deployment Preparation are complete and verified.
 
-## Completed Tasks
+### Completed Features
 
-- **Phase 1:** Express 5 foundation, Zod env, Pino logging, `AppError`, OpenAPI/Swagger UI, Vitest/Supertest, CI, docs.
-- **Phase 2:**
-  - Added `compose.yaml` with `postgis/postgis:16-3.4` (`db` and isolated `db-test` services, `arm64` compatible).
-  - Extended Zod env validation (`DATABASE_URL`, `DIRECT_DATABASE_URL`, `TEST_DATABASE_URL`, `DB_POOL_MAX`, `DB_CONNECTION_TIMEOUT_MS`, `DB_IDLE_TIMEOUT_MS`, `DB_SSL`).
-  - Implemented `src/db/pool.ts`, `src/db/query.ts`, `src/db/transaction.ts`, `src/db/health.ts`, and `src/db/migrate.ts`.
-  - Added `GET /readyz` endpoint and OpenAPI documentation.
-  - Created `migrations/001_init_schema.up.sql` & `.down.sql` with all core tables, PostGIS GiST indexes, and the 3 rider offer invariants.
-  - Implemented `findNearbyEligibleRiders` PostGIS query (`src/db/queries/nearbyRiders.ts`).
-  - Added `tests/integration/database.test.ts` and updated `.github/workflows/ci.yml` with a PostGIS service container.
-  - Created `docs/DATABASE.md`.
+- **Phase 1 (Foundation):** Express 5 (`createApp` decoupled from `server.ts`), TypeScript strict (`NodeNext`), Zod env validation, Pino structured logging with header redaction, `X-Request-Id`, centralized error handling, Helmet + CORS, Swagger UI (`/docs`, `/openapi.json`), `/`, `/healthz`, ESLint, Prettier, Vitest, Supertest, GitHub Actions CI.
+- **Phase 2 (Database & Data Model):** Docker Compose (`postgis/postgis:16-3.4` for dev `5434` and test `5435`), `pg.Pool` singleton, `withTransaction` (client release + discard on failed rollback), `/readyz`, SQL migrations `001`–`003`, PostGIS `findNearbyEligibleRiders`.
+- **Phase 3 (M1 Auth & Eval):** `jose` HS256 JWTs, RBAC & ownership middleware (`authenticate`, `requireRoles`, `requireRiderOwnership`, `requireRestaurantOwnership`, `requireCustomerOwnership`), `GET /api/auth/me`, `POST /api/eval/actors` (bulk `UNNEST` in a single atomic transaction), `npm run admin:create`.
+- **Deployment Prep:** `api/index.ts`, `vercel.json` (`sin1`), Neon SSL support, scoped Swagger CSP, `.env.neon.local` + `db:remote:status`/`db:remote:migrate`, `docs/DEPLOYMENT.md`.
 
-## Pending Tasks
+### Database Guarantees
 
-- Phase 3: M1 (JWT Authentication & RBAC) + `POST /api/eval/actors`.
-- Phase 4: M2 (Order Management & Idempotency) + M6 (Payment Webhook).
-- Phase 5: M3 (Rider Location Store) + M4 (Async Dispatch Worker).
-- Phase 6: M5 (SSE Live Tracking) + M7 (AI Support).
+- `rider_offers`: `uq_rider_offers_live_order`, `uq_rider_offers_live_slot`, `uq_rider_offers_accepted_order`, strict `accepted_at < expires_at`, immutable `accepted_at` trigger.
+- `dispatch_jobs`: `uq_dispatch_jobs_active_order` (`PENDING` / `RUNNING`).
+- `idempotency_records`: `UNIQUE (customer_id, idempotency_key)`.
+- `payment_events`: `UNIQUE (provider_event_id)` + `uq_payment_events_order_succeeded`.
 
-## Known Issues
+### Test Results (21 December 2026)
 
-None.
+- Unit tests (`npm test`): **17 passed** (3 files).
+- Integration tests (`npm run test:integration`): **18 passed** (2 files, against `tomato_live_test` on port `5435`).
+- Total: **35 passing tests**; `lint`, `format:check`, `typecheck`, and `build` all pass.
 
-## Recommended Next Task
+### Remaining Requirements & Known Risks
 
-Proceed to **Phase 4 (M2 Order Management, Idempotency & M6 Payment Webhook)**.
+- **Pending:** M2 (Orders & Idempotency), M3 (Rider Location Ingestion), M4 (Async Dispatch Worker), M5 (SSE Live Tracking), M6 (Payment Webhook), M7 (AI Support).
+- **Known Risks:** Hosted Vercel + Neon + Vercel Queues + SSE behavior has not yet been tested on a live Vercel deployment.
+
+### Recommended Day 2 Starting Point
+
+1. Run remote Neon migrations (`npm run db:remote:migrate`) and verify Vercel Hobby (`sin1`) deployment.
+2. Implement **M2 (Order Management & Idempotency)** and **M6 (Payment Webhook)**.

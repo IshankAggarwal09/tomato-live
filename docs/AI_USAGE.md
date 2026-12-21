@@ -15,3 +15,7 @@
 
 - **Work Performed:** Added `migrations/002_offer_lifecycle_constraints.{up,down}.sql`, hardened `tests/integration/dbTestHelper.ts` & `database.test.ts` (Issues A–E), implemented `jose` HS256 JWTs, RBAC & ownership middleware (`src/modules/auth/`), bulk-UNNEST `POST /api/eval/actors` (`src/modules/eval/`), `npm run admin:create`, `GET /api/auth/me`, OpenAPI bearerAuth, and `tests/auth.test.ts` + `tests/integration/auth-eval.test.ts`.
 - **Verification:** `npm run check` (16/16 unit tests), `npm run test:integration` (16/16 integration tests), and `npm run build` all passed.
+
+## Phase 3 — Production Deployment Preparation
+
+- **Work Performed:** Moved `signAccessToken` inside `withTransaction` in `eval.service.ts`, added rider/restaurant profile checks in `auth.middleware.ts`, added production env refinements in `env.ts`, added `api/index.ts` & `vercel.json` (`sin1`), scoped Swagger CSP to `/docs`, added `src/db/migrateRemote.ts` + `.env.neon.local`, and wrote `docs/DEPLOYMENT.md`.
