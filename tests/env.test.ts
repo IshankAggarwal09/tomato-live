@@ -30,6 +30,8 @@ describe('Environment configuration', () => {
       LOG_LEVEL: 'warn',
       CORS_ORIGIN: 'https://example.com',
       BODY_LIMIT: '512kb',
+      DATABASE_URL: 'postgresql://user:pass@host:5432/db',
+      JWT_SECRET: 'a-very-secure-production-secret-at-least-32-chars',
     });
     expect(parsed.PORT).toBe(8080);
     expect(parsed.NODE_ENV).toBe('production');
@@ -45,5 +47,17 @@ describe('Environment configuration', () => {
     expect(() => parseEnv({ BODY_LIMIT: '10gigabytes' })).toThrow(
       /Invalid environment configuration/,
     );
+  });
+
+  it('requires DATABASE_URL and JWT_SECRET in production', () => {
+    expect(() => parseEnv({ NODE_ENV: 'production' })).toThrow(
+      /DATABASE_URL is required in production/,
+    );
+    expect(() =>
+      parseEnv({
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://user:pass@host:5432/db',
+      }),
+    ).toThrow(/JWT_SECRET is required in production/);
   });
 });

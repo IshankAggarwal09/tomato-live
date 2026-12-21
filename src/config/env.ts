@@ -1,34 +1,55 @@
 import { z } from 'zod';
 
-const envSchema = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
-  HOST: z.string().trim().min(1).default('0.0.0.0'),
-  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
-  CORS_ORIGIN: z.string().trim().min(1).default('http://localhost:3000'),
-  BODY_LIMIT: z
-    .string()
-    .trim()
-    .regex(/^\d+(b|kb|mb)$/i, 'BODY_LIMIT must be a valid size like 100kb or 1mb')
-    .default('1mb'),
+const envSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+    HOST: z.string().trim().min(1).default('0.0.0.0'),
+    LOG_LEVEL: z
+      .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
+      .default('info'),
+    CORS_ORIGIN: z.string().trim().min(1).default('http://localhost:3000'),
+    BODY_LIMIT: z
+      .string()
+      .trim()
+      .regex(/^\d+(b|kb|mb)$/i, 'BODY_LIMIT must be a valid size like 100kb or 1mb')
+      .default('1mb'),
 
-  DATABASE_URL: z.string().url().optional(),
-  DIRECT_DATABASE_URL: z.string().url().optional(),
-  TEST_DATABASE_URL: z.string().url().optional(),
-  DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
-  DB_CONNECTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(60000).default(5000),
-  DB_IDLE_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(30000),
-  DB_SSL: z.enum(['true', 'false', 'require']).default('false'),
+    DATABASE_URL: z.string().url().optional(),
+    DIRECT_DATABASE_URL: z.string().url().optional(),
+    TEST_DATABASE_URL: z.string().url().optional(),
+    DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
+    DB_CONNECTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(60000).default(5000),
+    DB_IDLE_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(30000),
+    DB_SSL: z.enum(['true', 'false', 'require']).default('false'),
 
-  JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters').optional(),
-  JWT_ISSUER: z.string().trim().min(1).default('tomato-live'),
-  JWT_AUDIENCE: z.string().trim().min(1).default('tomato-live-api'),
-  JWT_EXPIRES_IN: z.string().trim().min(1).default('2h'),
-  ENABLE_EVAL: z
-    .enum(['true', 'false'])
-    .default('false')
-    .transform((v) => v === 'true'),
-});
+    JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters').optional(),
+    JWT_ISSUER: z.string().trim().min(1).default('tomato-live'),
+    JWT_AUDIENCE: z.string().trim().min(1).default('tomato-live-api'),
+    JWT_EXPIRES_IN: z.string().trim().min(1).default('2h'),
+    ENABLE_EVAL: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((v) => v === 'true'),
+  })
+  .superRefine((data, ctx) => {
+    if (data.NODE_ENV === 'production') {
+      if (!data.DATABASE_URL) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['DATABASE_URL'],
+          message: 'DATABASE_URL is required in production',
+        });
+      }
+      if (!data.JWT_SECRET) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['JWT_SECRET'],
+          message: 'JWT_SECRET is required in production',
+        });
+      }
+    }
+  });
 
 export type Env = z.infer<typeof envSchema>;
 

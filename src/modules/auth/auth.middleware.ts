@@ -31,6 +31,12 @@ export function authenticate(config: Env, pool: Pool) {
       if (actor.role !== claims.role) {
         throw new UnauthorizedError('Token role does not match actor role.');
       }
+      if (actor.role === 'RIDER' && !actor.riderId) {
+        throw new ForbiddenError('Rider profile is inactive or missing.');
+      }
+      if (actor.role === 'RESTAURANT' && !actor.restaurantId) {
+        throw new ForbiddenError('Restaurant profile is inactive or missing.');
+      }
 
       req.auth = {
         actorId: actor.actorId,
