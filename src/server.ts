@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { createApp } from './app.js';
 import { env } from './config/env.js';
+import { closePool } from './db/pool.js';
 import { logger } from './lib/logger.js';
 
 const app = createApp(env);
@@ -14,13 +15,19 @@ const server = app.listen(env.PORT, env.HOST, () => {
 
 function shutdown(signal: string): void {
   logger.info({ signal }, 'Shutdown signal received, closing HTTP server');
-  server.close((err) => {
+  server.close(async (err) => {
     if (err) {
       logger.error({ err }, 'Error during HTTP server shutdown');
       process.exit(1);
     }
-    logger.info('HTTP server closed cleanly');
-    process.exit(0);
+    try {
+      await closePool();
+      logger.info('HTTP server and database pool closed cleanly');
+      process.exit(0);
+    } catch (poolErr) {
+      logger.error({ err: poolErr }, 'Error closing database pool');
+      process.exit(1);
+    }
   });
 
   setTimeout(() => {

@@ -36,10 +36,10 @@ export const openApiSpec = {
     '/healthz': {
       get: {
         summary: 'Health check',
-        description: 'Returns HTTP 200 when the service is healthy.',
+        description: 'Returns HTTP 200 when the service process is alive.',
         responses: {
           '200': {
-            description: 'Service is healthy',
+            description: 'Service is alive',
             content: {
               'application/json': {
                 schema: {
@@ -51,6 +51,31 @@ export const openApiSpec = {
                 },
               },
             },
+          },
+        },
+      },
+    },
+    '/readyz': {
+      get: {
+        summary: 'Readiness check',
+        description: 'Verifies PostgreSQL connectivity and returns HTTP 200 or 503.',
+        responses: {
+          '200': {
+            description: 'Database is reachable',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    status: { type: 'string', example: 'ok' },
+                  },
+                  required: ['status'],
+                },
+              },
+            },
+          },
+          '503': {
+            description: 'Database is unavailable',
           },
         },
       },

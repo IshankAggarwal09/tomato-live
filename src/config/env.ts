@@ -11,6 +11,14 @@ const envSchema = z.object({
     .trim()
     .regex(/^\d+(b|kb|mb)$/i, 'BODY_LIMIT must be a valid size like 100kb or 1mb')
     .default('1mb'),
+
+  DATABASE_URL: z.string().url().optional(),
+  DIRECT_DATABASE_URL: z.string().url().optional(),
+  TEST_DATABASE_URL: z.string().url().optional(),
+  DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
+  DB_CONNECTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(60000).default(5000),
+  DB_IDLE_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(30000),
+  DB_SSL: z.enum(['true', 'false', 'require']).default('false'),
 });
 
 export type Env = z.infer<typeof envSchema>;

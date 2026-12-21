@@ -4,6 +4,8 @@ import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
 import swaggerUi from 'swagger-ui-express';
 import type { Env } from './config/env.js';
+import { checkDatabaseHealth } from './db/health.js';
+import { getPool } from './db/pool.js';
 import { openApiSpec } from './docs/openapi.js';
 import { logger } from './lib/logger.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
@@ -66,6 +68,35 @@ export function createApp(config: Env): Express {
   });
 
   app.get('/healthz', (_req: Request, res: Response) => {
+    res.status(200).json({ status: 'ok' });
+  });
+
+  app.get('/readyz', async (req: Request, res: Response) => {
+    if (!config.DATABASE_URL) {
+      res.status(503).json({
+        error: {
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Database is not configured.',
+          request_id: req.requestId ?? 'unknown',
+          details: [],
+        },
+      });
+      return;
+    }
+
+    const health = await checkDatabaseHealth(getPool(config), config.DB_CONNECTION_TIMEOUT_MS);
+    if (!health.ok) {
+      res.status(503).json({
+        error: {
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Database is unavailable.',
+          request_id: req.requestId ?? 'unknown',
+          details: [],
+        },
+      });
+      return;
+    }
+
     res.status(200).json({ status: 'ok' });
   });
 
