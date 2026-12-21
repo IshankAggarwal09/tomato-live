@@ -24,6 +24,8 @@
     "db:migrate": "tsx src/db/migrate.ts up",
     "db:status": "tsx src/db/migrate.ts status",
     "db:rollback": "tsx src/db/migrate.ts down",
+    "db:remote:status": "tsx src/db/migrateRemote.ts status",
+    "db:remote:migrate": "tsx src/db/migrateRemote.ts up",
     "admin:create": "tsx src/scripts/createAdmin.ts",
     "check": "npm run lint && npm run format:check && npm run typecheck && npm test"
   },
