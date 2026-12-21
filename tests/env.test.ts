@@ -15,6 +15,10 @@ describe('Environment configuration', () => {
       DB_CONNECTION_TIMEOUT_MS: 5000,
       DB_IDLE_TIMEOUT_MS: 30000,
       DB_SSL: 'false',
+      JWT_ISSUER: 'tomato-live',
+      JWT_AUDIENCE: 'tomato-live-api',
+      JWT_EXPIRES_IN: '2h',
+      ENABLE_EVAL: false,
     });
   });
 
