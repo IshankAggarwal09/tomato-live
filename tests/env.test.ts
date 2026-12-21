@@ -11,6 +11,10 @@ describe('Environment configuration', () => {
       LOG_LEVEL: 'info',
       CORS_ORIGIN: 'http://localhost:3000',
       BODY_LIMIT: '1mb',
+      DB_POOL_MAX: 10,
+      DB_CONNECTION_TIMEOUT_MS: 5000,
+      DB_IDLE_TIMEOUT_MS: 30000,
+      DB_SSL: 'false',
     });
   });
 

@@ -25,6 +25,19 @@ describe('Phase 1 Foundation Endpoints', () => {
     expect(res.body).toEqual({ status: 'ok' });
   });
 
+  it('GET /readyz returns 503 when DATABASE_URL is not configured', async () => {
+    const res = await request(app).get('/readyz').set('X-Request-Id', 'req-readyz-503');
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({
+      error: {
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Database is not configured.',
+        request_id: 'req-readyz-503',
+        details: [],
+      },
+    });
+  });
+
   it('GET /openapi.json returns valid OpenAPI 3 specification', async () => {
     const res = await request(app).get('/openapi.json');
     expect(res.status).toBe(200);

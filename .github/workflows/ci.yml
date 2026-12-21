@@ -9,6 +9,20 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_USER: tomato_test
+          POSTGRES_PASSWORD: tomato_test_pass
+          POSTGRES_DB: tomato_live_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U tomato_test -d tomato_live_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -20,4 +34,7 @@ jobs:
       - run: npm run format:check
       - run: npm run typecheck
       - run: npm test
+      - run: npm run test:integration
+        env:
+          TEST_DATABASE_URL: postgresql://tomato_test:tomato_test_pass@127.0.0.1:5433/tomato_live_test
       - run: npm run build
