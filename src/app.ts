@@ -10,6 +10,8 @@ import { openApiSpec } from './docs/openapi.js';
 import { logger } from './lib/logger.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
+import { createAuthRouter } from './modules/auth/auth.routes.js';
+import { createEvalRouter } from './modules/eval/eval.routes.js';
 
 export function createApp(config: Env): Express {
   const app = express();
@@ -105,6 +107,12 @@ export function createApp(config: Env): Express {
   });
 
   app.use('/docs', swaggerUi.serve, swaggerUi.setup(openApiSpec));
+
+  if (config.DATABASE_URL) {
+    const pool = getPool(config);
+    app.use('/api/auth', createAuthRouter(config, pool));
+    app.use('/api/eval', createEvalRouter(config, pool));
+  }
 
   app.use(notFoundHandler);
   app.use(errorHandler);
