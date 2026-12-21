@@ -16,29 +16,35 @@ export async function createEvalActors(
   pool: Pool,
   input: EvalActorsInput,
 ): Promise<EvalActorsResponse> {
-  const created = await withTransaction(pool, (client) => insertEvalFixtures(client, input));
+  if (!config.JWT_SECRET || config.JWT_SECRET.length < 32) {
+    throw new Error('JWT_SECRET must be configured with at least 32 characters');
+  }
 
-  const [riders, restaurants, customers] = await Promise.all([
-    Promise.all(
-      created.riders.map(async (r) => ({
-        id: r.id,
-        token: await signAccessToken(config, { actorId: r.actorId, role: 'RIDER' }),
-        capacity: r.capacity,
-      })),
-    ),
-    Promise.all(
-      created.restaurants.map(async (r) => ({
-        id: r.id,
-        token: await signAccessToken(config, { actorId: r.actorId, role: 'RESTAURANT' }),
-      })),
-    ),
-    Promise.all(
-      created.customers.map(async (c) => ({
-        id: c.id,
-        token: await signAccessToken(config, { actorId: c.id, role: 'CUSTOMER' }),
-      })),
-    ),
-  ]);
+  return withTransaction(pool, async (client) => {
+    const created = await insertEvalFixtures(client, input);
 
-  return { riders, restaurants, customers };
+    const [riders, restaurants, customers] = await Promise.all([
+      Promise.all(
+        created.riders.map(async (r) => ({
+          id: r.id,
+          token: await signAccessToken(config, { actorId: r.actorId, role: 'RIDER' }),
+          capacity: r.capacity,
+        })),
+      ),
+      Promise.all(
+        created.restaurants.map(async (r) => ({
+          id: r.id,
+          token: await signAccessToken(config, { actorId: r.actorId, role: 'RESTAURANT' }),
+        })),
+      ),
+      Promise.all(
+        created.customers.map(async (c) => ({
+          id: c.id,
+          token: await signAccessToken(config, { actorId: c.id, role: 'CUSTOMER' }),
+        })),
+      ),
+    ]);
+
+    return { riders, restaurants, customers };
+  });
 }
