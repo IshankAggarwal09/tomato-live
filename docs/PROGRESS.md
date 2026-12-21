@@ -2,7 +2,7 @@
 
 ## Current Development Phase
 
-**Phase 2: Database Infrastructure and Data Model** — Completed & Verified.
+**Phase 3: M1 Authentication, RBAC & Evaluation Actor Creation** — Completed & Verified.
 
 ## Completed Tasks
 
@@ -30,4 +30,4 @@ None.
 
 ## Recommended Next Task
 
-Proceed to **Phase 3 (M1 Auth & Eval Actors)**.
+Proceed to **Phase 4 (M2 Order Management, Idempotency & M6 Payment Webhook)**.

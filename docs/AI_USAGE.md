@@ -10,3 +10,8 @@
 
 - **Work Performed:** Added `compose.yaml` (`postgis/postgis:16-3.4`), extended `src/config/env.ts`, implemented `src/db/` (`pool.ts`, `query.ts`, `transaction.ts`, `health.ts`, `migrate.ts`, `queries/nearbyRiders.ts`), added `GET /readyz`, created `migrations/001_init_schema.{up,down}.sql`, added `tests/integration/database.test.ts`, updated CI, and wrote `docs/DATABASE.md`.
 - **Verification:** `npm run check` (`lint`, `format:check`, `typecheck`, `test` — 13/13 unit tests) and `npm run build` passed. `npm run test:integration` was not executed locally because the Docker daemon was not running.
+
+## Phase 3 — DB Correctness Fixes, M1 Auth & Eval Actors
+
+- **Work Performed:** Added `migrations/002_offer_lifecycle_constraints.{up,down}.sql`, hardened `tests/integration/dbTestHelper.ts` & `database.test.ts` (Issues A–E), implemented `jose` HS256 JWTs, RBAC & ownership middleware (`src/modules/auth/`), bulk-UNNEST `POST /api/eval/actors` (`src/modules/eval/`), `npm run admin:create`, `GET /api/auth/me`, OpenAPI bearerAuth, and `tests/auth.test.ts` + `tests/integration/auth-eval.test.ts`.
+- **Verification:** `npm run check` (16/16 unit tests), `npm run test:integration` (16/16 integration tests), and `npm run build` all passed.
