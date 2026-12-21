@@ -1,0 +1,41 @@
+import { describe, expect, it } from 'vitest';
+import { parseEnv } from '../src/config/env.js';
+
+describe('Environment configuration', () => {
+  it('applies sensible defaults when variables are omitted', () => {
+    const parsed = parseEnv({});
+    expect(parsed).toEqual({
+      NODE_ENV: 'development',
+      PORT: 3000,
+      HOST: '0.0.0.0',
+      LOG_LEVEL: 'info',
+      CORS_ORIGIN: 'http://localhost:3000',
+      BODY_LIMIT: '1mb',
+    });
+  });
+
+  it('parses valid overrides', () => {
+    const parsed = parseEnv({
+      NODE_ENV: 'production',
+      PORT: '8080',
+      HOST: '127.0.0.1',
+      LOG_LEVEL: 'warn',
+      CORS_ORIGIN: 'https://example.com',
+      BODY_LIMIT: '512kb',
+    });
+    expect(parsed.PORT).toBe(8080);
+    expect(parsed.NODE_ENV).toBe('production');
+    expect(parsed.BODY_LIMIT).toBe('512kb');
+  });
+
+  it('rejects invalid PORT values', () => {
+    expect(() => parseEnv({ PORT: '99999' })).toThrow(/Invalid environment configuration/);
+    expect(() => parseEnv({ PORT: 'abc' })).toThrow(/Invalid environment configuration/);
+  });
+
+  it('rejects invalid BODY_LIMIT format', () => {
+    expect(() => parseEnv({ BODY_LIMIT: '10gigabytes' })).toThrow(
+      /Invalid environment configuration/,
+    );
+  });
+});
