@@ -1,0 +1,13 @@
+DROP TABLE IF EXISTS order_events;
+DROP TABLE IF EXISTS rider_offers;
+DROP TABLE IF EXISTS dispatch_jobs;
+DROP TABLE IF EXISTS payment_events;
+DROP TABLE IF EXISTS idempotency_records;
+DROP TABLE IF EXISTS order_items;
+DROP TABLE IF EXISTS orders;
+DROP TABLE IF EXISTS rider_locations;
+DROP TABLE IF EXISTS rider_capacity_slots;
+DROP TABLE IF EXISTS riders;
+DROP TABLE IF EXISTS menu_items;
+DROP TABLE IF EXISTS restaurants;
+DROP TABLE IF EXISTS actors;
