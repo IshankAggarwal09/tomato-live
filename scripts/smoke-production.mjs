@@ -1,8 +1,13 @@
+import { createHmac, randomUUID } from 'node:crypto';
+import 'dotenv/config';
+
 const baseUrl = (process.env.PROD_BASE_URL ?? 'https://tomato-live-ishank.vercel.app').replace(
   /\/+$/,
   '',
 );
 const withEval = process.argv.includes('--with-eval');
+const withLocation = process.argv.includes('--with-location');
+const withOrder = process.argv.includes('--with-order');
 
 async function checkEndpoint(path, expectedStatus, expectedContentType, checkBody) {
   const start = performance.now();
@@ -87,6 +92,147 @@ async function main() {
       }
     }
     console.log('PASS POST /api/eval/actors + GET /api/auth/me (RIDER, RESTAURANT, CUSTOMER)');
+  }
+
+  if (withLocation) {
+    const evalRes = await fetch(`${baseUrl}/api/eval/actors`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        riders: 1,
+        restaurants: 0,
+        customers: 0,
+        near: { lat: 28.6139, lng: 77.209 },
+        rider_capacity: 2,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (evalRes.status !== 200) throw new Error(`eval failed: ${evalRes.status}`);
+    const { riders } = await evalRes.json();
+    const locRes = await fetch(`${baseUrl}/api/riders/${riders[0].id}/location`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${riders[0].token}`,
+      },
+      body: JSON.stringify({ lat: 28.614, lng: 77.2095 }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (locRes.status !== 200) throw new Error(`location failed: ${locRes.status}`);
+    const locJson = await locRes.json();
+    if (!locJson.online) throw new Error('expected rider online=true');
+    console.log('PASS POST /api/riders/:id/location (online: true)');
+  }
+
+  if (withOrder) {
+    const secret = process.env.PAYMENT_WEBHOOK_SECRET;
+    if (!secret) throw new Error('PAYMENT_WEBHOOK_SECRET must be set for --with-order');
+
+    const evalRes = await fetch(`${baseUrl}/api/eval/actors`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        riders: 1,
+        restaurants: 1,
+        customers: 1,
+        near: { lat: 28.6139, lng: 77.209 },
+        rider_capacity: 2,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (evalRes.status !== 200) throw new Error(`eval failed: ${evalRes.status}`);
+    const { restaurants, customers } = await evalRes.json();
+    const restId = restaurants[0].id;
+    const restToken = restaurants[0].token;
+    const custToken = customers[0].token;
+
+    const menuRes = await fetch(`${baseUrl}/api/restaurants/${restId}/menu`, {
+      headers: { Authorization: `Bearer ${custToken}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (menuRes.status !== 200) throw new Error(`menu failed: ${menuRes.status}`);
+
+    const idemKey = `smoke-${randomUUID()}`;
+    const orderBody = JSON.stringify({
+      restaurant_id: restId,
+      items: [{ sku: 'ITEM-1', quantity: 2 }],
+      delivery_location: { lat: 28.6139, lng: 77.209 },
+    });
+    const createRes = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${custToken}`,
+        'Idempotency-Key': idemKey,
+      },
+      body: orderBody,
+      signal: AbortSignal.timeout(10000),
+    });
+    if (createRes.status !== 201) throw new Error(`createOrder failed: ${createRes.status}`);
+    const order = await createRes.json();
+
+    const replayRes = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${custToken}`,
+        'Idempotency-Key': idemKey,
+      },
+      body: orderBody,
+      signal: AbortSignal.timeout(10000),
+    });
+    if (replayRes.status !== 200) throw new Error(`replay failed: ${replayRes.status}`);
+
+    const unpaidAccept = await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${restToken}` },
+      body: JSON.stringify({ status: 'ACCEPTED' }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (unpaidAccept.status !== 409)
+      throw new Error(`expected 409 unpaid, got ${unpaidAccept.status}`);
+
+    const ts = Math.floor(Date.now() / 1000);
+    const rawWebhook = JSON.stringify({
+      id: `evt_smoke_${randomUUID()}`,
+      type: 'payment.succeeded',
+      data: { order_id: order.id, amount: order.total },
+    });
+    const v1 = createHmac('sha256', secret).update(`${ts}.${rawWebhook}`).digest('hex');
+    const sigHeader = `t=${ts},v1=${v1}`;
+
+    const payRes = await fetch(`${baseUrl}/api/payments/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Signature': sigHeader },
+      body: rawWebhook,
+      signal: AbortSignal.timeout(10000),
+    });
+    if (payRes.status !== 200) throw new Error(`webhook failed: ${payRes.status}`);
+
+    const payReplay = await fetch(`${baseUrl}/api/payments/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Signature': sigHeader },
+      body: rawWebhook,
+      signal: AbortSignal.timeout(10000),
+    });
+    if (payReplay.status !== 409) throw new Error(`expected 409 replay, got ${payReplay.status}`);
+
+    const acceptRes = await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${restToken}` },
+      body: JSON.stringify({ status: 'ACCEPTED' }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (acceptRes.status !== 200) throw new Error(`accept failed: ${acceptRes.status}`);
+
+    const cancelRes = await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${restToken}` },
+      body: JSON.stringify({ status: 'CANCELLED', reason: 'Smoke test cleanup' }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (cancelRes.status !== 200) throw new Error(`cancel failed: ${cancelRes.status}`);
+    console.log('PASS E2E Order + Payment + Accept + Cancel smoke test');
   }
 }
 
