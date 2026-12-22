@@ -5,7 +5,8 @@
 - **Remote Migration Safety & Tooling:** Isolated `.env.neon.local` parsing in `src/db/migrateRemote.ts`, added strict `URL` validation (rejecting `-pooler`, `localhost`, `tomato_live_test`, insecure `sslmode`), made `db:status` read-only via `to_regclass`, added `.vercelignore`, `tsconfig.typecheck.json` (covering `api/index.ts`), and pinned `engines.node` to `24.x`.
 - **Neon Cloud Database Verified:** Applied `001_init_schema`, `002_offer_lifecycle_constraints`, and `003_strict_offer_expiration` to Neon Free (`PostgreSQL 18.7`, `PostGIS 3.6`, `pgcrypto`, `15` tables, all 4 partial unique indexes, `ST_Distance` verified).
 - **Production Deployment Verified (`https://tomato-live-ishank.vercel.app`):** Replaced `swagger-ui-express` with `swagger-ui-dist` + `scripts/copy-swagger-assets.mjs` (`public/swagger-assets/`), updated `vercel.json` rewrite to exclude `/swagger-assets/`, and verified all endpoints, Swagger CSS/JS content types, `/readyz`, `POST /api/eval/actors`, and `GET /api/auth/me` via `npm run smoke:prod -- --with-eval`.
-- **Tests:** 25 unit tests + 18 integration tests = **43 passing tests**.
+- **M2 Orders & M6 Payment Webhooks:** Implemented `GET /api/restaurants/:id/menu`, `POST /api/orders` (with `pg_advisory_xact_lock` idempotency + canonical SHA-256 hash), `GET /api/orders/:id`, `POST /api/orders/:id/status` (state machine, cancellation, `READY` -> `dispatch_jobs`), and `POST /api/payments/webhook` (HMAC-SHA256 `rawBody` verification + replay protection).
+- **Tests:** 29 unit tests + 21 integration tests = **50 passing tests**.
 
 ## Day 1 Completion Summary — 21 December 2026
 
