@@ -12,6 +12,7 @@
 - **Root Directory:** `.`
 - **Build Command:** `npm run build`
 - **Install Command:** `npm ci`
+- **Output Directory:** `public`
 - **Node.js Runtime:** 24.x
 - **Function Region:** `sin1` (Singapore)
 

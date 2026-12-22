@@ -47,11 +47,17 @@ describe('Phase 1 Foundation Endpoints', () => {
     expect(res.body.paths['/']).toBeDefined();
   });
 
-  it('GET /docs/ serves Swagger UI HTML', async () => {
+  it('GET /docs/ serves Swagger UI HTML and static assets', async () => {
     const res = await request(app).get('/docs/');
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toContain('text/html');
     expect(res.text).toContain('Swagger UI');
+
+    const cssRes = await request(app).get('/docs/swagger-ui.css');
+    expect(cssRes.status).toBe(200);
+
+    const initRes = await request(app).get('/docs/swagger-ui-init.js');
+    expect(initRes.status).toBe(200);
   });
 
   it('generates X-Request-Id when absent and preserves it when provided', async () => {
