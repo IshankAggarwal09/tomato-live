@@ -74,15 +74,17 @@ describe('Remote Migration Safety', () => {
 
   it('rejects insecure SSL modes and DB_SSL=false without leaking secrets', () => {
     const secret = 'super-secret-password-999';
-    try {
-      validateRemoteDatabaseUrl(
-        `postgresql://user:${secret}@ep-cool-darkness.ap-southeast-1.aws.neon.tech/neondb?sslmode=disable`,
-      );
-      expect.unreachable('Expected insecure sslmode error');
-    } catch (err) {
-      const msg = (err as Error).message;
-      expect(msg).toMatch(/insecure sslmode/);
-      expect(msg).not.toContain(secret);
+    for (const mode of ['disable', 'no-verify']) {
+      try {
+        validateRemoteDatabaseUrl(
+          `postgresql://user:${secret}@ep-cool-darkness.ap-southeast-1.aws.neon.tech/neondb?sslmode=${mode}`,
+        );
+        expect.unreachable('Expected insecure sslmode error');
+      } catch (err) {
+        const msg = (err as Error).message;
+        expect(msg).toMatch(/insecure sslmode/);
+        expect(msg).not.toContain(secret);
+      }
     }
 
     const filePath = createTempEnvFile(
@@ -97,5 +99,20 @@ describe('Remote Migration Safety', () => {
     );
     const { config } = loadAndValidateRemoteConfig(filePath);
     expect(config.DB_SSL).toBe('true');
+  });
+
+  it('strips sslmode from pool connectionString and sets rejectUnauthorized: true', async () => {
+    const { buildPoolConfig } = await import('../src/db/pool.js');
+    const { parseEnv } = await import('../src/config/env.js');
+    const cfg = parseEnv({
+      NODE_ENV: 'production',
+      DATABASE_URL:
+        'postgresql://u:p@ep-cool-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=require',
+      JWT_SECRET: 'a-very-secure-production-secret-at-least-32-chars',
+      DB_SSL: 'true',
+    });
+    const poolCfg = buildPoolConfig(cfg);
+    expect(poolCfg.connectionString).not.toContain('sslmode=');
+    expect(poolCfg.ssl).toEqual({ rejectUnauthorized: true });
   });
 });

@@ -6,8 +6,8 @@ import { parseEnv, type Env } from '../config/env.js';
 import { runMigrations } from './migrate.js';
 import { createPool } from './pool.js';
 
-const INSECURE_SSL_MODES = new Set(['disable', 'allow', 'prefer']);
-const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '0.0.0.0']);
+const INSECURE_SSL_MODES = new Set(['disable', 'allow', 'prefer', 'no-verify']);
+const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0']);
 
 export function validateRemoteDatabaseUrl(rawUrl: string): URL {
   let parsed: URL;
@@ -28,6 +28,12 @@ export function validateRemoteDatabaseUrl(rawUrl: string): URL {
 
   if (host.includes('-pooler')) {
     throw new Error('DIRECT_DATABASE_URL must use a direct Neon host, not a -pooler host');
+  }
+  if (!host.endsWith('.neon.tech')) {
+    throw new Error('DIRECT_DATABASE_URL must target a Neon (*.neon.tech) host');
+  }
+  if (parsed.searchParams.has('host') || parsed.searchParams.has('hostaddr')) {
+    throw new Error('DIRECT_DATABASE_URL cannot contain conflicting host/hostaddr parameters');
   }
 
   const dbName = parsed.pathname.replace(/^\/+/, '');
