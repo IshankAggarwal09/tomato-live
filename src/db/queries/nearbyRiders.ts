@@ -11,6 +11,7 @@ export interface FindNearbyRidersInput {
   lat: number;
   radiusMeters: number;
   limit?: number;
+  asOf?: Date;
 }
 
 /**
@@ -22,6 +23,7 @@ export async function findNearbyEligibleRiders(
   input: FindNearbyRidersInput,
 ): Promise<NearbyRiderCandidate[]> {
   const limit = input.limit ?? 10;
+  const refTimeExpr = input.asOf ? '$5::timestamptz' : 'statement_timestamp()';
 
   const sql = `
     SELECT
@@ -32,10 +34,12 @@ export async function findNearbyEligibleRiders(
         ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography
       ) AS distance_meters
     FROM riders r
+    INNER JOIN actors a ON a.id = r.actor_id
     INNER JOIN rider_locations rl ON rl.rider_id = r.id
     INNER JOIN rider_capacity_slots rcs ON rcs.rider_id = r.id
     WHERE r.is_active = true
-      AND rl.received_at > now() - interval '60 seconds'
+      AND a.is_active = true
+      AND rl.received_at > ${refTimeExpr} - interval '60 seconds'
       AND ST_DWithin(
         rl.location,
         ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography,
@@ -53,11 +57,11 @@ export async function findNearbyEligibleRiders(
     LIMIT $4
   `;
 
-  const result = await query<NearbyRiderCandidate>(db, sql, [
-    input.lng,
-    input.lat,
-    input.radiusMeters,
-    limit,
-  ]);
+  const params: unknown[] = [input.lng, input.lat, input.radiusMeters, limit];
+  if (input.asOf) {
+    params.push(input.asOf);
+  }
+
+  const result = await query<NearbyRiderCandidate>(db, sql, params);
   return result.rows;
 }

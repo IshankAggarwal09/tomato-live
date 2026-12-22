@@ -15,6 +15,7 @@ import { createEvalRouter } from './modules/eval/eval.routes.js';
 import { createOrdersRouter } from './modules/orders/orders.routes.js';
 import { createPaymentsRouter } from './modules/payments/payments.routes.js';
 import { createRestaurantsRouter } from './modules/restaurants/restaurants.routes.js';
+import { createRidersRouter } from './modules/riders/riders.routes.js';
 
 export function createApp(config: Env): Express {
   const app = express();
@@ -126,6 +127,7 @@ export function createApp(config: Env): Express {
     app.use('/api/restaurants', createRestaurantsRouter(config, pool));
     app.use('/api/orders', createOrdersRouter(config, pool));
     app.use('/api/payments', createPaymentsRouter(config, pool));
+    app.use('/api/riders', createRidersRouter(config, pool));
   }
 
   app.use(notFoundHandler);
