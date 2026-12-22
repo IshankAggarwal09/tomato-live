@@ -183,12 +183,20 @@ describe('M2 Orders & M6 Payment Webhooks Integration + Concurrency Tests', () =
 
     const createdIds = new Set(responses.map((r) => r.body.id));
     expect(createdIds.size).toBe(1);
-    expect(responses.every((r) => r.status === 201 || r.status === 200)).toBe(true);
+    expect(responses.filter((r) => r.status === 201)).toHaveLength(1);
+    const replays = responses.filter((r) => r.status === 200);
+    expect(replays).toHaveLength(49);
+    expect(replays.every((r) => r.headers['x-idempotent-replay'] === 'true')).toBe(true);
 
     const { rows: orderCount } = await pool.query<{ count: string }>(
       'SELECT count(*) AS count FROM orders',
     );
     expect(Number(orderCount[0]!.count)).toBe(1);
+
+    const { rows: idemCount } = await pool.query<{ count: string }>(
+      'SELECT count(*) AS count FROM idempotency_records',
+    );
+    expect(Number(idemCount[0]!.count)).toBe(1);
   });
 
   it('handles 25 parallel identical payment webhooks and 25 parallel READY transitions without 500s', async () => {

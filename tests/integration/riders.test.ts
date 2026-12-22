@@ -177,5 +177,54 @@ describe('M3 Rider Location Ingestion & Nearest-Rider Eligibility', () => {
       ),
     );
     expect(responses.every((r) => r.status === 200)).toBe(true);
+
+    const { rows } = await pool.query<{ count: string; rev: number }>(
+      'SELECT count(*) AS count, max(revision)::int AS rev FROM rider_locations WHERE rider_id = $1',
+      [rider.id],
+    );
+    expect(Number(rows[0]!.count)).toBe(1);
+    expect(rows[0]!.rev).toBeGreaterThanOrEqual(2);
+  });
+
+  it('orders multiple eligible riders by distance, breaks ties deterministically, and excludes outside-radius riders', async () => {
+    const evalRes = await request(app)
+      .post('/api/eval/actors')
+      .send({
+        riders: 3,
+        restaurants: 0,
+        customers: 0,
+        near: { lat: 28.6139, lng: 77.209 },
+        rider_capacity: 2,
+      });
+
+    const [r1, r2, r3] = evalRes.body.riders as Array<{ id: string }>;
+    const refTime = new Date('2026-06-01T12:00:00.000Z');
+
+    // r1 and r2 at exact same location (0m), r3 at ~1.1km away
+    await pool.query(
+      `UPDATE rider_locations SET location = ST_SetSRID(ST_MakePoint(77.209, 28.6139), 4326)::geography, received_at = $2 WHERE rider_id = ANY($1::uuid[])`,
+      [[r1!.id, r2!.id], refTime],
+    );
+    await pool.query(
+      `UPDATE rider_locations SET location = ST_SetSRID(ST_MakePoint(77.219, 28.6139), 4326)::geography, received_at = $2 WHERE rider_id = $1`,
+      [r3!.id, refTime],
+    );
+
+    const within500m = await findNearbyEligibleRiders(pool, {
+      lng: 77.209,
+      lat: 28.6139,
+      radiusMeters: 500,
+      asOf: refTime,
+    });
+    const expectedTiedOrder = [r1!.id, r2!.id].sort();
+    expect(within500m.map((e) => e.rider_id)).toEqual(expectedTiedOrder);
+
+    const within2km = await findNearbyEligibleRiders(pool, {
+      lng: 77.209,
+      lat: 28.6139,
+      radiusMeters: 2000,
+      asOf: refTime,
+    });
+    expect(within2km.map((e) => e.rider_id)).toEqual([...expectedTiedOrder, r3!.id]);
   });
 });
