@@ -27,6 +27,7 @@ export default tseslint.config(
         fetch: 'readonly',
         AbortSignal: 'readonly',
         performance: 'readonly',
+        Buffer: 'readonly',
       },
     },
   },
