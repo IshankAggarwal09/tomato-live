@@ -18,6 +18,7 @@ const initScript = `window.addEventListener('load', function () {
     presets: [SwaggerUIBundle.presets.apis, SwaggerUIStandalonePreset],
     layout: 'StandaloneLayout',
     persistAuthorization: true,
+    validatorUrl: null,
   });
 });
 `;
