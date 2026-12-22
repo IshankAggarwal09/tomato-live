@@ -31,6 +31,8 @@ const envSchema = z
       .enum(['true', 'false'])
       .default('false')
       .transform((v) => v === 'true'),
+    PAYMENT_WEBHOOK_SECRET: z.string().min(16).optional(),
+    PAYMENT_WEBHOOK_TOLERANCE_SECONDS: z.coerce.number().int().min(1).max(3600).default(300),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === 'production') {
