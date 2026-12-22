@@ -45,6 +45,10 @@ describe('Phase 1 Foundation Endpoints', () => {
     expect(res.body.info.title).toBe('TOMATO LIVE API');
     expect(res.body.paths['/healthz']).toBeDefined();
     expect(res.body.paths['/']).toBeDefined();
+    expect(res.body.paths['/api/orders'].post.requestBody).toBeDefined();
+    expect(res.body.paths['/api/orders/{id}/status'].post.requestBody).toBeDefined();
+    expect(res.body.paths['/api/payments/webhook'].post.requestBody).toBeDefined();
+    expect(res.body.paths['/api/riders/{id}/location'].post.requestBody).toBeDefined();
   });
 
   it('GET /docs and /docs/ serve Swagger UI HTML and valid static assets', async () => {

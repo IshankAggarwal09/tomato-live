@@ -160,20 +160,64 @@ export const openApiSpec = {
     },
     '/api/orders': {
       post: {
+        tags: ['Orders'],
+        operationId: 'createOrder',
         summary: 'Create a new order (CUSTOMER JWT + Idempotency-Key)',
         security: [{ bearerAuth: [] }],
         parameters: [
-          { name: 'Idempotency-Key', in: 'header', required: true, schema: { type: 'string' } },
+          {
+            name: 'Idempotency-Key',
+            in: 'header',
+            required: true,
+            schema: { type: 'string', minLength: 1, maxLength: 128 },
+          },
         ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['restaurant_id', 'items', 'delivery_location'],
+                properties: {
+                  restaurant_id: { type: 'string', format: 'uuid' },
+                  items: {
+                    type: 'array',
+                    minItems: 1,
+                    items: {
+                      type: 'object',
+                      required: ['quantity'],
+                      properties: {
+                        sku: { type: 'string', example: 'ITEM-1' },
+                        menu_item_id: { type: 'string', format: 'uuid' },
+                        quantity: { type: 'integer', minimum: 1, maximum: 50, example: 2 },
+                      },
+                    },
+                  },
+                  delivery_location: {
+                    type: 'object',
+                    required: ['lat', 'lng'],
+                    properties: {
+                      lat: { type: 'number', minimum: -90, maximum: 90, example: 28.6139 },
+                      lng: { type: 'number', minimum: -180, maximum: 180, example: 77.209 },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
         responses: {
-          '201': { description: 'Order created' },
-          '200': { description: 'Idempotent replay' },
+          '201': { description: 'Order created (totals in INR paise)' },
+          '200': { description: 'Idempotent replay (X-Idempotent-Replay: true)' },
           '409': { description: 'Idempotency key reused with different payload' },
         },
       },
     },
     '/api/orders/{id}': {
       get: {
+        tags: ['Orders'],
+        operationId: 'getOrder',
         summary: 'Get order details',
         security: [{ bearerAuth: [] }],
         parameters: [
@@ -188,11 +232,32 @@ export const openApiSpec = {
     },
     '/api/orders/{id}/status': {
       post: {
+        tags: ['Orders'],
+        operationId: 'updateOrderStatus',
         summary: 'Transition order status or cancel',
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
         ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['status'],
+                properties: {
+                  status: {
+                    type: 'string',
+                    enum: ['ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED', 'CANCELLED'],
+                    example: 'ACCEPTED',
+                  },
+                  reason: { type: 'string', maxLength: 500 },
+                },
+              },
+            },
+          },
+        },
         responses: {
           '200': { description: 'Updated order' },
           '409': { description: 'Invalid state transition or unpaid acceptance' },
@@ -201,14 +266,74 @@ export const openApiSpec = {
     },
     '/api/payments/webhook': {
       post: {
+        tags: ['Payments'],
+        operationId: 'processPaymentWebhook',
         summary: 'Signed payment webhook (X-Signature: t=<unix>,v1=<hex>)',
         parameters: [
           { name: 'X-Signature', in: 'header', required: true, schema: { type: 'string' } },
         ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['id', 'type', 'data'],
+                properties: {
+                  id: { type: 'string', example: 'evt_unique_123' },
+                  type: {
+                    type: 'string',
+                    enum: ['payment.succeeded'],
+                    example: 'payment.succeeded',
+                  },
+                  data: {
+                    type: 'object',
+                    required: ['order_id', 'amount'],
+                    properties: {
+                      order_id: { type: 'string', format: 'uuid' },
+                      amount: { type: 'integer', minimum: 1, example: 35000 },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
         responses: {
           '200': { description: 'Payment processed' },
           '401': { description: 'Invalid or stale signature' },
           '409': { description: 'Duplicate event or already paid' },
+        },
+      },
+    },
+    '/api/riders/{id}/location': {
+      post: {
+        tags: ['Riders'],
+        operationId: 'updateRiderLocation',
+        summary: 'Update rider current location (RIDER JWT)',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['lat', 'lng'],
+                properties: {
+                  lat: { type: 'number', minimum: -90, maximum: 90, example: 28.6139 },
+                  lng: { type: 'number', minimum: -180, maximum: 180, example: 77.209 },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': { description: 'Location updated' },
+          '401': { description: 'Unauthorized' },
+          '403': { description: 'Forbidden' },
         },
       },
     },
