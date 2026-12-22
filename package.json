@@ -5,7 +5,7 @@
   "type": "module",
   "main": "dist/server.js",
   "engines": {
-    "node": ">=24.0.0"
+    "node": "24.x"
   },
   "scripts": {
     "dev": "tsx watch src/server.ts",
@@ -15,8 +15,8 @@
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run tests/app.test.ts tests/env.test.ts tests/auth.test.ts",
+    "typecheck": "tsc -p tsconfig.typecheck.json",
+    "test": "vitest run tests/*.test.ts",
     "test:watch": "vitest",
     "test:integration": "vitest run --fileParallelism=false tests/integration",
     "db:up": "docker compose up -d --wait",

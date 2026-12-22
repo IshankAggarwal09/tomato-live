@@ -1,0 +1,9 @@
+.env
+.env.*
+!.env.example
+tests/
+coverage/
+docs/
+.github/
+*.log
+.DS_Store
