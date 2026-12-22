@@ -1,9 +1,7 @@
-import 'dotenv/config';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Pool } from 'pg';
-import { env } from '../config/env.js';
 import { logger } from '../lib/logger.js';
 import { createPool } from './pool.js';
 import { withTransaction } from './transaction.js';
@@ -36,18 +34,32 @@ export async function runMigrations(
   direction: 'up' | 'down' | 'status',
   migrationsDir = DEFAULT_MIGRATIONS_DIR,
 ): Promise<{ applied: string[]; pending: string[] }> {
+  const allUp = await getMigrationIds(migrationsDir, '.up.sql');
+
+  if (direction === 'status') {
+    const { rows: regRows } = await pool.query<{ reg: string | null }>(
+      "SELECT to_regclass('public.schema_migrations') AS reg",
+    );
+    if (!regRows[0]?.reg) {
+      return { applied: [], pending: allUp };
+    }
+    const { rows } = await pool.query<{ id: string }>(
+      'SELECT id FROM schema_migrations ORDER BY id ASC',
+    );
+    const appliedSet = new Set(rows.map((r) => r.id));
+    return {
+      applied: Array.from(appliedSet),
+      pending: allUp.filter((id) => !appliedSet.has(id)),
+    };
+  }
+
   await ensureMigrationsTable(pool);
 
   const { rows } = await pool.query<{ id: string }>(
     'SELECT id FROM schema_migrations ORDER BY id ASC',
   );
   const appliedSet = new Set(rows.map((r) => r.id));
-  const allUp = await getMigrationIds(migrationsDir, '.up.sql');
   const pending = allUp.filter((id) => !appliedSet.has(id));
-
-  if (direction === 'status') {
-    return { applied: Array.from(appliedSet), pending };
-  }
 
   if (direction === 'up') {
     for (const id of pending) {
@@ -80,6 +92,10 @@ export async function runMigrations(
 }
 
 async function main(): Promise<void> {
+  const { config } = await import('dotenv');
+  config();
+  const { parseEnv } = await import('../config/env.js');
+  const env = parseEnv(process.env);
   const command = process.argv[2] as 'up' | 'down' | 'status' | undefined;
   if (!command || !['up', 'down', 'status'].includes(command)) {
     console.error('Usage: tsx src/db/migrate.ts <up|down|status>');
