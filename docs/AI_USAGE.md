@@ -19,3 +19,8 @@
 ## Phase 3 — Production Deployment Preparation
 
 - **Work Performed:** Moved `signAccessToken` inside `withTransaction` in `eval.service.ts`, added rider/restaurant profile checks in `auth.middleware.ts`, added production env refinements in `env.ts`, added `api/index.ts` & `vercel.json` (`sin1`), scoped Swagger CSP to `/docs`, added `src/db/migrateRemote.ts` + `.env.neon.local`, and wrote `docs/DEPLOYMENT.md`.
+
+## Day 2 — Neon Cloud Database & Remote Migration Safety (22 December 2026)
+
+- **Work Performed:** Hardened `src/db/migrateRemote.ts` and `src/db/migrate.ts` (isolated `.env.neon.local` parsing, strict `URL` validation, read-only `status`), added `.vercelignore`, `tsconfig.typecheck.json`, and `tests/migrateRemote.test.ts` (7 tests).
+- **Verification:** Ran `npm run check` (24/24 unit tests), `npm run test:integration` (18/18 integration tests), `npm run build`, and applied/verified migrations `001`–`003` on Neon (`PostgreSQL 18.7`, `PostGIS 3.6`).
