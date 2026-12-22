@@ -6,8 +6,9 @@
 - **Neon Cloud Database Verified:** Applied `001_init_schema`, `002_offer_lifecycle_constraints`, and `003_strict_offer_expiration` to Neon Free (`PostgreSQL 18.7`, `PostGIS 3.6`, `pgcrypto`, `15` tables, all 4 partial unique indexes, `ST_Distance` verified).
 - **Production Deployment Verified (`https://tomato-live-ishank.vercel.app`):** Replaced `swagger-ui-express` with `swagger-ui-dist` + `scripts/copy-swagger-assets.mjs` (`public/swagger-assets/`), updated `vercel.json` rewrite to exclude `/swagger-assets/`, and verified all endpoints, Swagger CSS/JS content types, `/readyz`, `POST /api/eval/actors`, and `GET /api/auth/me` via `npm run smoke:prod -- --with-eval`.
 - **M2 Orders & M6 Payment Webhooks:** Implemented `GET /api/restaurants/:id/menu`, `POST /api/orders` (with `pg_advisory_xact_lock` idempotency + canonical SHA-256 hash), `GET /api/orders/:id`, `POST /api/orders/:id/status` (state machine, cancellation, `READY` -> `dispatch_jobs`), and `POST /api/payments/webhook` (HMAC-SHA256 `rawBody` verification + replay protection).
-- **M3 Rider Locations & OpenAPI:** Implemented `POST /api/riders/:id/location` (atomic `ON CONFLICT DO UPDATE` with `statement_timestamp()`), updated `findNearbyEligibleRiders` to check `actors.is_active`, completed OpenAPI `requestBody` schemas, refined `payments.service.ts` `23505` constraint mapping, and benchmarked 1,000 location pings across 100 riders (712ms, 1,404 req/s, P50=11ms, P95=20ms, P99=115ms).
-- **Tests:** 29 unit tests + 24 integration tests = **53 passing tests**.
+- **M3 Rider Locations & OpenAPI:** Implemented `POST /api/riders/:id/location` (atomic `ON CONFLICT DO UPDATE WHERE rider_locations.received_at <= EXCLUDED.received_at` with `statement_timestamp()`), updated `findNearbyEligibleRiders` to check `actors.is_active`, completed OpenAPI `components.schemas` & `requestBody` definitions, refined `payments.service.ts` `23505` constraint mapping, and benchmarked 1,000 location pings across 100 riders (607ms, 1,647 req/s, P50=10ms, P95=15ms, P99=110ms, 100/100 rows, min_revision=11).
+- **Tests:** 29 unit tests + 25 integration tests = **54 passing tests**.
+- **Day 3 Handover:** Proceed to **M4 (Async Dispatch Worker, 30s Offer Expiration & Retry)**, followed by **M5 (SSE Live Tracking)** and **M7 (AI Support)**.
 
 ## Day 1 Completion Summary — 21 December 2026
 
