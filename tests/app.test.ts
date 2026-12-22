@@ -47,17 +47,30 @@ describe('Phase 1 Foundation Endpoints', () => {
     expect(res.body.paths['/']).toBeDefined();
   });
 
-  it('GET /docs/ serves Swagger UI HTML and static assets', async () => {
-    const res = await request(app).get('/docs/');
-    expect(res.status).toBe(200);
-    expect(res.headers['content-type']).toContain('text/html');
-    expect(res.text).toContain('Swagger UI');
+  it('GET /docs and /docs/ serve Swagger UI HTML and valid static assets', async () => {
+    for (const docPath of ['/docs', '/docs/']) {
+      const res = await request(app).get(docPath);
+      expect(res.status).toBe(200);
+      expect(res.headers['content-type']).toContain('text/html');
+      expect(res.text).toContain('TOMATO LIVE API');
+      expect(res.text).toContain('/swagger-assets/swagger-ui-bundle.js');
+    }
 
-    const cssRes = await request(app).get('/docs/swagger-ui.css');
+    const cssRes = await request(app).get('/swagger-assets/swagger-ui.css');
     expect(cssRes.status).toBe(200);
+    expect(cssRes.headers['content-type']).toContain('text/css');
+    expect(cssRes.text).not.toContain('<!DOCTYPE html>');
 
-    const initRes = await request(app).get('/docs/swagger-ui-init.js');
-    expect(initRes.status).toBe(200);
+    for (const jsPath of [
+      '/swagger-assets/swagger-ui-bundle.js',
+      '/swagger-assets/swagger-ui-standalone-preset.js',
+      '/swagger-assets/swagger-init.js',
+    ]) {
+      const jsRes = await request(app).get(jsPath);
+      expect(jsRes.status).toBe(200);
+      expect(jsRes.headers['content-type']).toMatch(/javascript/);
+      expect(jsRes.text).not.toContain('<!DOCTYPE html>');
+    }
   });
 
   it('generates X-Request-Id when absent and preserves it when provided', async () => {
