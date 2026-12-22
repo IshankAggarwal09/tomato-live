@@ -19,6 +19,7 @@ describe('Environment configuration', () => {
       JWT_AUDIENCE: 'tomato-live-api',
       JWT_EXPIRES_IN: '2h',
       ENABLE_EVAL: false,
+      PAYMENT_WEBHOOK_TOLERANCE_SECONDS: 300,
     });
   });
 
