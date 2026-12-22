@@ -13,6 +13,133 @@ export const openApiSpec = {
         bearerFormat: 'JWT',
       },
     },
+    schemas: {
+      StandardError: {
+        type: 'object',
+        required: ['error'],
+        properties: {
+          error: {
+            type: 'object',
+            required: ['code', 'message', 'request_id', 'details'],
+            properties: {
+              code: { type: 'string', example: 'VALIDATION_ERROR' },
+              message: { type: 'string' },
+              request_id: { type: 'string' },
+              details: { type: 'array', items: { type: 'object' } },
+            },
+          },
+        },
+      },
+      AuthProfile: {
+        type: 'object',
+        required: ['id', 'role'],
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          role: { type: 'string', enum: ['CUSTOMER', 'RESTAURANT', 'RIDER', 'ADMIN'] },
+          rider_id: { type: 'string', format: 'uuid' },
+          restaurant_id: { type: 'string', format: 'uuid' },
+          capacity: { type: 'integer' },
+        },
+      },
+      EvaluationActorsResponse: {
+        type: 'object',
+        required: ['riders', 'restaurants', 'customers'],
+        properties: {
+          riders: { type: 'array', items: { type: 'object' } },
+          restaurants: { type: 'array', items: { type: 'object' } },
+          customers: { type: 'array', items: { type: 'object' } },
+        },
+      },
+      MenuItem: {
+        type: 'object',
+        required: ['id', 'sku', 'name', 'price_minor', 'is_available'],
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          sku: { type: 'string' },
+          name: { type: 'string' },
+          price_minor: { type: 'integer' },
+          is_available: { type: 'boolean' },
+        },
+      },
+      RestaurantMenu: {
+        type: 'object',
+        required: ['restaurant_id', 'currency', 'items'],
+        properties: {
+          restaurant_id: { type: 'string', format: 'uuid' },
+          currency: { type: 'string', example: 'INR' },
+          items: { type: 'array', items: { $ref: '#/components/schemas/MenuItem' } },
+        },
+      },
+      OrderItem: {
+        type: 'object',
+        required: ['menu_item_id', 'item_name', 'quantity', 'unit_price_minor'],
+        properties: {
+          menu_item_id: { type: 'string', format: 'uuid' },
+          item_name: { type: 'string' },
+          quantity: { type: 'integer' },
+          unit_price_minor: { type: 'integer' },
+        },
+      },
+      Order: {
+        type: 'object',
+        required: [
+          'id',
+          'status',
+          'payment_status',
+          'total',
+          'currency',
+          'restaurant_id',
+          'items',
+          'delivery_location',
+          'version',
+          'created_at',
+          'updated_at',
+        ],
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          status: {
+            type: 'string',
+            enum: ['PLACED', 'ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED', 'CANCELLED'],
+          },
+          payment_status: { type: 'string', enum: ['PENDING', 'SUCCEEDED', 'FAILED', 'REFUNDED'] },
+          total: { type: 'integer', example: 35000 },
+          currency: { type: 'string', example: 'INR' },
+          restaurant_id: { type: 'string', format: 'uuid' },
+          items: { type: 'array', items: { $ref: '#/components/schemas/OrderItem' } },
+          delivery_location: { $ref: '#/components/schemas/RiderLocation' },
+          assigned_rider_id: { type: 'string', format: 'uuid' },
+          version: { type: 'integer' },
+          created_at: { type: 'string', format: 'date-time' },
+          updated_at: { type: 'string', format: 'date-time' },
+        },
+      },
+      PaymentWebhookResponse: {
+        type: 'object',
+        required: ['status', 'order_id'],
+        properties: {
+          status: { type: 'string', example: 'processed' },
+          order_id: { type: 'string', format: 'uuid' },
+        },
+      },
+      RiderLocation: {
+        type: 'object',
+        required: ['lat', 'lng'],
+        properties: {
+          lat: { type: 'number', example: 28.6139 },
+          lng: { type: 'number', example: 77.209 },
+        },
+      },
+      RiderLocationResponse: {
+        type: 'object',
+        required: ['rider_id', 'location', 'received_at', 'online'],
+        properties: {
+          rider_id: { type: 'string', format: 'uuid' },
+          location: { $ref: '#/components/schemas/RiderLocation' },
+          received_at: { type: 'string', format: 'date-time' },
+          online: { type: 'boolean' },
+        },
+      },
+    },
   },
   paths: {
     '/': {

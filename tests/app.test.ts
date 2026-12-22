@@ -49,6 +49,9 @@ describe('Phase 1 Foundation Endpoints', () => {
     expect(res.body.paths['/api/orders/{id}/status'].post.requestBody).toBeDefined();
     expect(res.body.paths['/api/payments/webhook'].post.requestBody).toBeDefined();
     expect(res.body.paths['/api/riders/{id}/location'].post.requestBody).toBeDefined();
+    expect(res.body.components.schemas.StandardError).toBeDefined();
+    expect(res.body.components.schemas.Order).toBeDefined();
+    expect(res.body.components.schemas.RiderLocationResponse).toBeDefined();
   });
 
   it('GET /docs and /docs/ serve Swagger UI HTML and valid static assets', async () => {
