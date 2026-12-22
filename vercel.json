@@ -4,7 +4,7 @@
   "outputDirectory": "public",
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/((?!swagger-assets/|robots\\.txt).*)",
       "destination": "/api/index"
     }
   ]

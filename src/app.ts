@@ -1,8 +1,8 @@
+import path from 'node:path';
 import cors from 'cors';
 import express, { type Express, type Request, type Response } from 'express';
 import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
-import swaggerUi from 'swagger-ui-express';
 import type { Env } from './config/env.js';
 import { checkDatabaseHealth } from './db/health.js';
 import { getPool } from './db/pool.js';
@@ -94,21 +94,27 @@ export function createApp(config: Env): Express {
     res.status(200).json(openApiSpec);
   });
 
-  app.use(
-    '/docs',
-    helmet({
-      contentSecurityPolicy: {
-        directives: {
-          defaultSrc: ["'self'"],
-          scriptSrc: ["'self'", "'unsafe-inline'"],
-          styleSrc: ["'self'", "'unsafe-inline'"],
-          imgSrc: ["'self'", 'data:'],
-        },
-      },
-    }),
-    swaggerUi.serve,
-    swaggerUi.setup(openApiSpec),
-  );
+  app.use('/swagger-assets', express.static(path.resolve('public/swagger-assets')));
+
+  const swaggerHtml = `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TOMATO LIVE API — Swagger UI</title>
+    <link rel="stylesheet" href="/swagger-assets/swagger-ui.css" />
+  </head>
+  <body>
+    <div id="swagger-ui"></div>
+    <script src="/swagger-assets/swagger-ui-bundle.js"></script>
+    <script src="/swagger-assets/swagger-ui-standalone-preset.js"></script>
+    <script src="/swagger-assets/swagger-init.js"></script>
+  </body>
+</html>`;
+
+  app.get(['/docs', '/docs/'], (_req: Request, res: Response) => {
+    res.status(200).type('text/html; charset=utf-8').send(swaggerHtml);
+  });
 
   if (config.DATABASE_URL) {
     const pool = getPool(config);
