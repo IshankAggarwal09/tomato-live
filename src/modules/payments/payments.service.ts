@@ -57,7 +57,12 @@ export async function processPaymentWebhook(
   } catch (err) {
     const dbErr = err as DatabaseError;
     if (dbErr?.code === '23505') {
-      throw new ConflictError('PAYMENT_EVENT_REPLAY', 'Duplicate payment webhook event.');
+      if (dbErr.constraint === 'payment_events_provider_event_id_key') {
+        throw new ConflictError('PAYMENT_EVENT_REPLAY', 'Duplicate payment webhook event.');
+      }
+      if (dbErr.constraint === 'uq_payment_events_order_succeeded') {
+        throw new ConflictError('ORDER_ALREADY_PAID', 'Order has already been paid.');
+      }
     }
     throw err;
   }
