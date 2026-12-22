@@ -61,3 +61,9 @@ export class ForbiddenError extends AppError {
     super({ code: 'FORBIDDEN', message, statusCode: 403 });
   }
 }
+
+export class ConflictError extends AppError {
+  constructor(code = 'CONFLICT', message = 'Resource state conflict.') {
+    super({ code, message, statusCode: 409 });
+  }
+}

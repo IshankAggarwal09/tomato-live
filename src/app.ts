@@ -12,6 +12,9 @@ import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { createEvalRouter } from './modules/eval/eval.routes.js';
+import { createOrdersRouter } from './modules/orders/orders.routes.js';
+import { createPaymentsRouter } from './modules/payments/payments.routes.js';
+import { createRestaurantsRouter } from './modules/restaurants/restaurants.routes.js';
 
 export function createApp(config: Env): Express {
   const app = express();
@@ -120,6 +123,9 @@ export function createApp(config: Env): Express {
     const pool = getPool(config);
     app.use('/api/auth', createAuthRouter(config, pool));
     app.use('/api/eval', createEvalRouter(config, pool));
+    app.use('/api/restaurants', createRestaurantsRouter(config, pool));
+    app.use('/api/orders', createOrdersRouter(config, pool));
+    app.use('/api/payments', createPaymentsRouter(config, pool));
   }
 
   app.use(notFoundHandler);

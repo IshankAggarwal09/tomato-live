@@ -145,5 +145,72 @@ export const openApiSpec = {
         },
       },
     },
+    '/api/restaurants/{id}/menu': {
+      get: {
+        summary: 'Get available menu items for a restaurant',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+        ],
+        responses: {
+          '200': { description: 'Available menu items (prices in paise)' },
+          '404': { description: 'Restaurant not found' },
+        },
+      },
+    },
+    '/api/orders': {
+      post: {
+        summary: 'Create a new order (CUSTOMER JWT + Idempotency-Key)',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'Idempotency-Key', in: 'header', required: true, schema: { type: 'string' } },
+        ],
+        responses: {
+          '201': { description: 'Order created' },
+          '200': { description: 'Idempotent replay' },
+          '409': { description: 'Idempotency key reused with different payload' },
+        },
+      },
+    },
+    '/api/orders/{id}': {
+      get: {
+        summary: 'Get order details',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+        ],
+        responses: {
+          '200': { description: 'Order details' },
+          '403': { description: 'Forbidden' },
+          '404': { description: 'Order not found' },
+        },
+      },
+    },
+    '/api/orders/{id}/status': {
+      post: {
+        summary: 'Transition order status or cancel',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+        ],
+        responses: {
+          '200': { description: 'Updated order' },
+          '409': { description: 'Invalid state transition or unpaid acceptance' },
+        },
+      },
+    },
+    '/api/payments/webhook': {
+      post: {
+        summary: 'Signed payment webhook (X-Signature: t=<unix>,v1=<hex>)',
+        parameters: [
+          { name: 'X-Signature', in: 'header', required: true, schema: { type: 'string' } },
+        ],
+        responses: {
+          '200': { description: 'Payment processed' },
+          '401': { description: 'Invalid or stale signature' },
+          '409': { description: 'Duplicate event or already paid' },
+        },
+      },
+    },
   },
 } as const;
