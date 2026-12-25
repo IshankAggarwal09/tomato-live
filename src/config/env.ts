@@ -38,6 +38,12 @@ const envSchema = z
     DISPATCH_POLL_INTERVAL_MS: z.coerce.number().int().min(50).max(60000).default(500),
     DISPATCH_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(10),
     DISPATCH_RETRY_BACKOFF_MS: z.coerce.number().int().min(100).max(60000).default(3000),
+
+    TRACKING_POLL_INTERVAL_MS: z.coerce.number().int().min(100).max(10000).default(2000),
+    TRACKING_MAX_STREAM_MS: z.coerce.number().int().min(1000).max(300000).default(240000),
+    ETA_AVG_SPEED_KMH: z.coerce.number().positive().max(120).default(20),
+    ETA_ROAD_FACTOR: z.coerce.number().min(1).max(3).default(1.3),
+    ETA_PICKUP_HANDLING_SECONDS: z.coerce.number().int().min(0).max(1800).default(120),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === 'production') {

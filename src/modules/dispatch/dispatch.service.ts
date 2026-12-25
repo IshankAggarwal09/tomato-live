@@ -293,3 +293,37 @@ export async function processDueDispatchJobs(
   }
   return outcomes;
 }
+
+export async function recoverOverdueDispatchJobs(
+  pool: Pool,
+  publisher: {
+    publish(
+      msg: { job_id: string; generation: number },
+      opts?: { idempotencyKey?: string },
+    ): Promise<void>;
+  },
+  batchSize = 20,
+): Promise<number> {
+  const { rows } = await pool.query<{ id: string; generation: number }>(
+    `SELECT id, generation
+     FROM dispatch_jobs
+     WHERE status = 'PENDING' AND run_at <= statement_timestamp() - interval '5 seconds'
+     ORDER BY run_at ASC
+     LIMIT $1`,
+    [batchSize],
+  );
+
+  let recovered = 0;
+  for (const row of rows) {
+    try {
+      await publisher.publish(
+        { job_id: row.id, generation: row.generation },
+        { idempotencyKey: `${row.id}:g${row.generation}` },
+      );
+      recovered++;
+    } catch {
+      // Best-effort recovery; next pass will retry.
+    }
+  }
+  return recovered;
+}
