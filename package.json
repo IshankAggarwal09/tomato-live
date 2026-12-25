@@ -13,6 +13,7 @@
     "swagger:assets": "node scripts/copy-swagger-assets.mjs",
     "build": "npm run swagger:assets && tsc",
     "smoke:prod": "node scripts/smoke-production.mjs",
+    "benchmark:tracking": "tsx scripts/benchmark-tracking.mjs",
     "start": "node dist/server.js",
     "worker:dev": "tsx watch src/workers/dispatchWorker.ts",
     "worker:start": "node dist/workers/dispatchWorker.js",
