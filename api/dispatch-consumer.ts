@@ -3,6 +3,6 @@ import { handleDispatchQueueMessage } from '../src/modules/dispatch/dispatch.con
 
 const queueClient = getVercelQueueClient();
 
-export const POST = queueClient.handleNodeCallback(async (message) => {
+export default queueClient.handleNodeCallback(async (message) => {
   await handleDispatchQueueMessage(message);
 });

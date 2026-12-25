@@ -4,11 +4,10 @@
   "outputDirectory": "public",
   "functions": {
     "api/dispatch-consumer.ts": {
-      "experimentalTriggers": [
+      "triggers": [
         {
           "type": "queue/v2beta",
           "topic": "tomato-dispatch",
-          "consumer": "dispatch-consumer",
           "maxConcurrency": 5
         }
       ]
