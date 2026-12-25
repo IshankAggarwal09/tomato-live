@@ -33,6 +33,11 @@ const envSchema = z
       .transform((v) => v === 'true'),
     PAYMENT_WEBHOOK_SECRET: z.string().min(16).optional(),
     PAYMENT_WEBHOOK_TOLERANCE_SECONDS: z.coerce.number().int().min(1).max(3600).default(300),
+
+    DISPATCH_RADIUS_METERS: z.coerce.number().int().min(100).max(50000).default(5000),
+    DISPATCH_POLL_INTERVAL_MS: z.coerce.number().int().min(50).max(60000).default(500),
+    DISPATCH_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(10),
+    DISPATCH_RETRY_BACKOFF_MS: z.coerce.number().int().min(100).max(60000).default(3000),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === 'production') {

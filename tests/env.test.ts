@@ -20,6 +20,10 @@ describe('Environment configuration', () => {
       JWT_EXPIRES_IN: '2h',
       ENABLE_EVAL: false,
       PAYMENT_WEBHOOK_TOLERANCE_SECONDS: 300,
+      DISPATCH_RADIUS_METERS: 5000,
+      DISPATCH_POLL_INTERVAL_MS: 500,
+      DISPATCH_BATCH_SIZE: 10,
+      DISPATCH_RETRY_BACKOFF_MS: 3000,
     });
   });
 

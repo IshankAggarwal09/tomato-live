@@ -14,6 +14,8 @@
     "build": "npm run swagger:assets && tsc",
     "smoke:prod": "node scripts/smoke-production.mjs",
     "start": "node dist/server.js",
+    "worker:dev": "tsx watch src/workers/dispatchWorker.ts",
+    "worker:start": "node dist/workers/dispatchWorker.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
