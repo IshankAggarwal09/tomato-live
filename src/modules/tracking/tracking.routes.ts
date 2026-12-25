@@ -69,9 +69,41 @@ function buildTrackingPayload(row: TrackingSnapshotRow, config: Env): TrackingEv
   };
 }
 
-function writeSseEvent(res: Response, id: string, event: string, data: unknown): void {
-  if (res.writableEnded || res.destroyed) return;
-  res.write(`id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+function writeSseEvent(res: Response, id: string, event: string, data: unknown): boolean {
+  if (res.writableEnded || res.destroyed) return false;
+  return res.write(`id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+function buildHistoricalEventPayload(
+  orderId: string,
+  ev: {
+    event_type: string;
+    order_version: number;
+    payload: Record<string, unknown> | null;
+    created_at: Date;
+  },
+): TrackingEventPayload {
+  const p = ev.payload ?? {};
+  const status =
+    typeof p.to_status === 'string'
+      ? p.to_status
+      : typeof p.status === 'string'
+        ? p.status
+        : ev.event_type.replace(/^ORDER_/, '');
+  const riderId = typeof p.rider_id === 'string' ? p.rider_id : null;
+  return {
+    order_id: orderId,
+    status,
+    rider_id: riderId,
+    location: null,
+    eta_seconds: null,
+    eta_minutes: null,
+    estimated_delivery_at: null,
+    distance_meters: null,
+    rider_online: false,
+    location_updated_at: null,
+    timestamp: ev.created_at.toISOString(),
+  };
 }
 
 export function createTrackingRouter(config: Env, pool: Pool): Router {
@@ -104,12 +136,25 @@ export function createTrackingRouter(config: Env, pool: Pool): Router {
 
         let closed = false;
         let polling = false;
+        let backpressured = false;
         let lastVersion = initial.version;
         let lastRiderId = initial.assigned_rider_id;
         let lastRevision = initial.location_revision ?? 0;
         let lastOnline = initial.rider_online;
 
         const initialPayload = buildTrackingPayload(initial, config);
+        let lastEtaSeconds = initialPayload.eta_seconds;
+
+        const safeWrite = (id: string, event: string, data: unknown): void => {
+          if (closed || backpressured) return;
+          const ok = writeSseEvent(res, id, event, data);
+          if (!ok && !closed && !res.writableEnded && !res.destroyed) {
+            backpressured = true;
+            res.once('drain', () => {
+              backpressured = false;
+            });
+          }
+        };
 
         const lastEventId = req.header('last-event-id');
         if (lastEventId) {
@@ -120,7 +165,12 @@ export function createTrackingRouter(config: Env, pool: Pool): Router {
             sinceVersion >= 0 &&
             sinceVersion < initial.version
           ) {
-            const missed = await fetchOrderEventsSinceVersion(pool, orderId, sinceVersion);
+            const missed = await fetchOrderEventsSinceVersion(
+              pool,
+              orderId,
+              sinceVersion,
+              initial.version,
+            );
             for (const ev of missed) {
               const evName =
                 ev.event_type === 'RIDER_ASSIGNED'
@@ -130,30 +180,33 @@ export function createTrackingRouter(config: Env, pool: Pool): Router {
                     : ev.event_type === 'ORDER_CANCELLED'
                       ? 'cancelled'
                       : 'order_status';
-              writeSseEvent(res, `v${ev.order_version}:r0:${evName}`, evName, initialPayload);
+              if (
+                (evName === 'delivered' || evName === 'cancelled') &&
+                (initial.status === 'DELIVERED' || initial.status === 'CANCELLED')
+              ) {
+                continue;
+              }
+              if (evName === 'rider_assigned' && initial.assigned_rider_id) {
+                lastRiderId = initial.assigned_rider_id;
+              }
+              safeWrite(
+                `v${ev.order_version}:r0:${evName}`,
+                evName,
+                buildHistoricalEventPayload(orderId, ev),
+              );
             }
           }
         }
 
-        writeSseEvent(res, `v${lastVersion}:r${lastRevision}:snapshot`, 'snapshot', initialPayload);
+        safeWrite(`v${lastVersion}:r${lastRevision}:snapshot`, 'snapshot', initialPayload);
 
         if (initial.status === 'DELIVERED') {
-          writeSseEvent(
-            res,
-            `v${lastVersion}:r${lastRevision}:delivered`,
-            'delivered',
-            initialPayload,
-          );
+          safeWrite(`v${lastVersion}:r${lastRevision}:delivered`, 'delivered', initialPayload);
           res.end();
           return;
         }
         if (initial.status === 'CANCELLED') {
-          writeSseEvent(
-            res,
-            `v${lastVersion}:r${lastRevision}:cancelled`,
-            'cancelled',
-            initialPayload,
-          );
+          safeWrite(`v${lastVersion}:r${lastRevision}:cancelled`, 'cancelled', initialPayload);
           res.end();
           return;
         }
@@ -164,6 +217,7 @@ export function createTrackingRouter(config: Env, pool: Pool): Router {
           clearInterval(pollTimer);
           clearInterval(heartbeatTimer);
           clearTimeout(maxLifetimeTimer);
+          if (jwtExpiryTimer) clearTimeout(jwtExpiryTimer);
           if (!res.writableEnded && !res.destroyed) {
             res.end();
           }
@@ -172,8 +226,31 @@ export function createTrackingRouter(config: Env, pool: Pool): Router {
         req.on('aborted', cleanup);
         res.on('close', cleanup);
 
+        const rawAuth = req.header('authorization');
+        let jwtExpiryTimer: ReturnType<typeof setTimeout> | undefined;
+        if (rawAuth?.startsWith('Bearer ')) {
+          try {
+            const parts = rawAuth.slice(7).split('.');
+            if (parts[1]) {
+              const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+                exp?: number;
+              };
+              if (typeof claims.exp === 'number') {
+                const msUntilExpiry = claims.exp * 1000 - Date.now();
+                if (msUntilExpiry <= 0) {
+                  cleanup();
+                  return;
+                }
+                jwtExpiryTimer = setTimeout(cleanup, Math.min(msUntilExpiry, 2_147_483_647));
+              }
+            }
+          } catch {
+            // Already authenticated by middleware
+          }
+        }
+
         const heartbeatTimer = setInterval(() => {
-          if (!closed && !res.writableEnded && !res.destroyed) {
+          if (!closed && !backpressured && !res.writableEnded && !res.destroyed) {
             res.write(': heartbeat\n\n');
           }
         }, 15_000);
@@ -181,57 +258,64 @@ export function createTrackingRouter(config: Env, pool: Pool): Router {
         const maxLifetimeTimer = setTimeout(cleanup, config.TRACKING_MAX_STREAM_MS);
 
         const pollTimer = setInterval(() => {
-          if (closed || polling) return;
+          if (closed || polling || backpressured) return;
           polling = true;
           void fetchTrackingSnapshot(pool, orderId)
-            .then((row) => {
+            .then(async (row) => {
               if (closed || !row) return;
               const payload = buildTrackingPayload(row, config);
               const rev = row.location_revision ?? 0;
 
               if (row.assigned_rider_id && row.assigned_rider_id !== lastRiderId) {
                 lastRiderId = row.assigned_rider_id;
-                writeSseEvent(
-                  res,
-                  `v${row.version}:r${rev}:rider_assigned`,
-                  'rider_assigned',
-                  payload,
+                safeWrite(`v${row.version}:r${rev}:rider_assigned`, 'rider_assigned', payload);
+              }
+
+              if (row.version > lastVersion + 1) {
+                const missed = await fetchOrderEventsSinceVersion(
+                  pool,
+                  orderId,
+                  lastVersion,
+                  row.version - 1,
                 );
+                for (const ev of missed) {
+                  const evName =
+                    ev.event_type === 'RIDER_ASSIGNED' ? 'rider_assigned' : 'order_status';
+                  safeWrite(
+                    `v${ev.order_version}:r0:${evName}`,
+                    evName,
+                    buildHistoricalEventPayload(orderId, ev),
+                  );
+                }
               }
 
               if (row.version !== lastVersion) {
                 lastVersion = row.version;
                 if (row.status === 'DELIVERED') {
-                  writeSseEvent(res, `v${row.version}:r${rev}:delivered`, 'delivered', payload);
+                  safeWrite(`v${row.version}:r${rev}:delivered`, 'delivered', payload);
                   cleanup();
                   return;
                 }
                 if (row.status === 'CANCELLED') {
-                  writeSseEvent(res, `v${row.version}:r${rev}:cancelled`, 'cancelled', payload);
+                  safeWrite(`v${row.version}:r${rev}:cancelled`, 'cancelled', payload);
                   cleanup();
                   return;
                 }
-                writeSseEvent(res, `v${row.version}:r${rev}:order_status`, 'order_status', payload);
+                safeWrite(`v${row.version}:r${rev}:order_status`, 'order_status', payload);
               }
 
               if (row.assigned_rider_id && !row.rider_online && lastOnline) {
                 lastOnline = false;
-                writeSseEvent(
-                  res,
-                  `v${row.version}:r${rev}:rider_offline`,
-                  'rider_offline',
-                  payload,
-                );
+                safeWrite(`v${row.version}:r${rev}:rider_offline`, 'rider_offline', payload);
               } else if (row.assigned_rider_id && row.rider_online && rev !== lastRevision) {
                 lastOnline = true;
                 lastRevision = rev;
-                writeSseEvent(
-                  res,
-                  `v${row.version}:r${rev}:rider_location`,
-                  'rider_location',
-                  payload,
-                );
-                writeSseEvent(res, `v${row.version}:r${rev}:eta_updated`, 'eta_updated', payload);
+                safeWrite(`v${row.version}:r${rev}:rider_location`, 'rider_location', payload);
+              }
+
+              if (payload.eta_seconds !== lastEtaSeconds) {
+                lastEtaSeconds = payload.eta_seconds;
+                safeWrite(`v${row.version}:r${rev}:eta_updated`, 'eta_updated', payload);
               }
             })
             .catch(() => {

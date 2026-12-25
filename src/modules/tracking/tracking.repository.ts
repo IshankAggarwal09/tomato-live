@@ -59,6 +59,7 @@ export async function fetchTrackingSnapshot(
 export interface OrderEventRow {
   event_type: string;
   order_version: number;
+  payload: Record<string, unknown> | null;
   created_at: Date;
 }
 
@@ -66,13 +67,16 @@ export async function fetchOrderEventsSinceVersion(
   pool: Pool,
   orderId: string,
   sinceVersion: number,
+  maxVersion?: number,
 ): Promise<OrderEventRow[]> {
   const { rows } = await pool.query<OrderEventRow>(
-    `SELECT event_type, order_version, created_at
+    `SELECT event_type, order_version, payload, created_at
      FROM order_events
-     WHERE order_id = $1 AND order_version > $2
+     WHERE order_id = $1
+       AND order_version > $2
+       AND ($3::int IS NULL OR order_version <= $3::int)
      ORDER BY order_version ASC`,
-    [orderId, sinceVersion],
+    [orderId, sinceVersion, maxVersion ?? null],
   );
   return rows;
 }

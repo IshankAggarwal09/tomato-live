@@ -190,4 +190,157 @@ describe('M5 Real-Time SSE Order Tracking Integration Tests', () => {
     expect(deliveredEv?.data.eta_seconds).toBe(0);
     expect(deliveredEv?.data.location).toBeNull();
   });
+
+  it('replays historical status transitions without current coordinates on Last-Event-ID and ignores invalid Last-Event-ID', async () => {
+    const evalRes = await request(app)
+      .post('/api/eval/actors')
+      .send({
+        riders: 1,
+        restaurants: 1,
+        customers: 1,
+        near: { lat: 28.6139, lng: 77.209 },
+        rider_capacity: 2,
+      });
+    const restId = evalRes.body.restaurants[0].id as string;
+    const restToken = evalRes.body.restaurants[0].token as string;
+    const custToken = evalRes.body.customers[0].token as string;
+
+    const orderRes = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${custToken}`)
+      .set('Idempotency-Key', 'track-replay-1')
+      .send({
+        restaurant_id: restId,
+        items: [{ sku: 'ITEM-1', quantity: 1 }],
+        delivery_location: { lat: 28.63, lng: 77.22 },
+      });
+    const orderId = orderRes.body.id as string;
+
+    const signed = signWebhook({
+      id: 'evt_track_replay_1',
+      type: 'payment.succeeded',
+      data: { order_id: orderId, amount: 15000 },
+    });
+    await request(app)
+      .post('/api/payments/webhook')
+      .set('Content-Type', 'application/json')
+      .set('X-Signature', signed.header)
+      .send(signed.raw);
+    await request(app)
+      .post(`/api/orders/${orderId}/status`)
+      .set('Authorization', `Bearer ${restToken}`)
+      .send({ status: 'ACCEPTED' });
+    await request(app)
+      .post(`/api/orders/${orderId}/status`)
+      .set('Authorization', `Bearer ${restToken}`)
+      .send({ status: 'READY' });
+
+    const res = await request(app)
+      .get(`/api/orders/${orderId}/track`)
+      .set('Authorization', `Bearer ${custToken}`)
+      .set('Last-Event-ID', 'v1:r0:order_status')
+      .buffer(true)
+      .parse((resStream, cb) => {
+        let raw = '';
+        resStream.on('data', (chunk: Buffer) => {
+          raw += chunk.toString('utf8');
+          if (raw.includes('event: snapshot')) {
+            resStream.destroy();
+            cb(null, raw);
+          }
+        });
+      });
+
+    expect(res.status).toBe(200);
+    const bodyText = res.body as string;
+    expect(bodyText).toContain('event: order_status');
+    expect(bodyText).toContain('event: snapshot');
+    expect(bodyText).toContain('"status":"ACCEPTED"');
+    expect(bodyText).toContain('"status":"READY"');
+
+    // Invalid Last-Event-ID should still return 200 with snapshot
+    const invalidRes = await request(app)
+      .get(`/api/orders/${orderId}/track`)
+      .set('Authorization', `Bearer ${custToken}`)
+      .set('Last-Event-ID', 'not-a-valid-id')
+      .buffer(true)
+      .parse((resStream, cb) => {
+        let raw = '';
+        resStream.on('data', (chunk: Buffer) => {
+          raw += chunk.toString('utf8');
+          if (raw.includes('event: snapshot')) {
+            resStream.destroy();
+            cb(null, raw);
+          }
+        });
+      });
+    expect(invalidRes.status).toBe(200);
+  });
+
+  it('emits cancelled terminal event and closes stream', async () => {
+    const evalRes = await request(app)
+      .post('/api/eval/actors')
+      .send({
+        riders: 0,
+        restaurants: 1,
+        customers: 1,
+        near: { lat: 28.6139, lng: 77.209 },
+        rider_capacity: 2,
+      });
+    const restId = evalRes.body.restaurants[0].id as string;
+    const custToken = evalRes.body.customers[0].token as string;
+
+    const orderRes = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${custToken}`)
+      .set('Idempotency-Key', 'track-cancel-1')
+      .send({
+        restaurant_id: restId,
+        items: [{ sku: 'ITEM-1', quantity: 1 }],
+        delivery_location: { lat: 28.63, lng: 77.22 },
+      });
+    const orderId = orderRes.body.id as string;
+
+    await request(app)
+      .post(`/api/orders/${orderId}/status`)
+      .set('Authorization', `Bearer ${custToken}`)
+      .send({ status: 'CANCELLED' });
+
+    const res = await request(app)
+      .get(`/api/orders/${orderId}/track`)
+      .set('Authorization', `Bearer ${custToken}`);
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('event: snapshot');
+    expect(res.text).toContain('event: cancelled');
+  });
+
+  it('rejects invalid UUID, missing order, and unauthorized roles', async () => {
+    const evalRes = await request(app)
+      .post('/api/eval/actors')
+      .send({
+        riders: 1,
+        restaurants: 1,
+        customers: 1,
+        near: { lat: 28.6139, lng: 77.209 },
+        rider_capacity: 2,
+      });
+    const restToken = evalRes.body.restaurants[0].token as string;
+    const custToken = evalRes.body.customers[0].token as string;
+
+    const badUuid = await request(app)
+      .get('/api/orders/not-a-uuid/track')
+      .set('Authorization', `Bearer ${custToken}`);
+    expect(badUuid.status).toBe(422);
+
+    const missing = await request(app)
+      .get('/api/orders/00000000-0000-4000-8000-000000000099/track')
+      .set('Authorization', `Bearer ${custToken}`);
+    expect(missing.status).toBe(404);
+
+    const wrongRole = await request(app)
+      .get('/api/orders/00000000-0000-4000-8000-000000000099/track')
+      .set('Authorization', `Bearer ${restToken}`);
+    expect(wrongRole.status).toBe(403);
+  });
 });
