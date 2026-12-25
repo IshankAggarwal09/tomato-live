@@ -3,7 +3,8 @@
 ## Day 3 Progress — 25 December 2026
 
 - **M4 Asynchronous Dispatch Engine & Rider Offers:** Implemented `src/modules/dispatch/dispatch.service.ts` (`FOR UPDATE SKIP LOCKED`, `SAVEPOINT` contention handling, 30s offer expiry, untried-rider preference, bounded retry backoff), `src/workers/dispatchWorker.ts` (`worker:dev`, `worker:start`), `GET /api/riders/:id/offers`, and `POST /api/riders/:id/offers/:offerId/accept` (`clock_timestamp()`, `409 OFFER_EXPIRED` with committed expiration).
-- **Tests:** 29 unit tests + 28 integration tests = **57 passing tests**.
+- **M4 Reliability & Production 30s Expiry:** Fixed generation-recovery in `dispatch.consumer.ts` (republishing `currentGeneration` on `OBSOLETE_GENERATION`), made `acceptRiderOffer` use a single `clock_timestamp()` CTE, added `handleDispatchQueueMessage` recovery test, and added `--with-expiry` to `scripts/smoke-production.mjs`.
+- **Tests:** 29 unit tests + 30 integration tests = **59 passing tests**.
 
 ## Day 2 Progress — 22 December 2026
 
