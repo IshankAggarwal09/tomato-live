@@ -9,6 +9,8 @@ import {
   processDueDispatchJobs,
   processSingleDispatchJob,
 } from '../../src/modules/dispatch/dispatch.service.js';
+import { handleDispatchQueueMessage } from '../../src/modules/dispatch/dispatch.consumer.js';
+import type { DispatchQueuePublisher } from '../../src/modules/dispatch/dispatch.queue.js';
 import { cleanupTestDatabase, createSafeTestPool } from './dbTestHelper.js';
 
 const { pool, testDbUrl } = createSafeTestPool();
@@ -362,5 +364,54 @@ describe('M4 Asynchronous Dispatch & Rider Offers Integration Tests', () => {
       2,
     );
     expect(offerOutcome.outcome).toBe('OFFER_CREATED');
+  });
+
+  it('recovers lost next-generation notification when generation 1 is redelivered', async () => {
+    const evalRes = await request(app)
+      .post('/api/eval/actors')
+      .send({
+        riders: 1,
+        restaurants: 1,
+        customers: 1,
+        near: { lat: 28.6139, lng: 77.209 },
+        rider_capacity: 1,
+      });
+
+    const rider = evalRes.body.riders[0];
+    const restId = evalRes.body.restaurants[0].id as string;
+    const restToken = evalRes.body.restaurants[0].token as string;
+    const custToken = evalRes.body.customers[0].token as string;
+
+    await request(app)
+      .post(`/api/riders/${rider.id}/location`)
+      .set('Authorization', `Bearer ${rider.token}`)
+      .send({ lat: 28.6139, lng: 77.209 });
+
+    const orderId = await createPaidReadyOrder(custToken, restId, restToken, 'm4-recover-gen');
+    const { rows: jobRows } = await pool.query<{ id: string }>(
+      `SELECT id FROM dispatch_jobs WHERE order_id = $1`,
+      [orderId],
+    );
+    const jobId = jobRows[0]!.id;
+
+    // Simulate generation 1 succeeding in DB, but failing to publish generation 2
+    const failingPublisher: DispatchQueuePublisher = {
+      async publish() {
+        throw new Error('simulated queue outage');
+      },
+    };
+    await expect(
+      handleDispatchQueueMessage({ job_id: jobId, generation: 1 }, failingPublisher),
+    ).rejects.toThrow(/Failed to publish next dispatch generation/);
+
+    // Now Vercel redelivers generation 1 while publisher is healthy -> recovers generation 2
+    const published: Array<{ job_id: string; generation: number }> = [];
+    const healthyPublisher: DispatchQueuePublisher = {
+      async publish(msg) {
+        published.push(msg);
+      },
+    };
+    await handleDispatchQueueMessage({ job_id: jobId, generation: 1 }, healthyPublisher);
+    expect(published).toEqual([{ job_id: jobId, generation: 2 }]);
   });
 });

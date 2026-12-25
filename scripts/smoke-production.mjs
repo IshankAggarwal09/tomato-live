@@ -1,7 +1,13 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import 'dotenv/config';
 
-const KNOWN_FLAGS = new Set(['--with-eval', '--with-location', '--with-order', '--with-dispatch']);
+const KNOWN_FLAGS = new Set([
+  '--with-eval',
+  '--with-location',
+  '--with-order',
+  '--with-dispatch',
+  '--with-expiry',
+]);
 for (const arg of process.argv.slice(2)) {
   if (!KNOWN_FLAGS.has(arg)) {
     throw new Error(`Unknown CLI flag: ${arg}`);
@@ -16,6 +22,7 @@ const withEval = process.argv.includes('--with-eval');
 const withLocation = process.argv.includes('--with-location');
 const withOrder = process.argv.includes('--with-order');
 const withDispatch = process.argv.includes('--with-dispatch');
+const withExpiry = process.argv.includes('--with-expiry');
 
 async function checkEndpoint(path, expectedStatus, expectedContentType, checkBody) {
   const start = performance.now();
@@ -373,6 +380,172 @@ async function main() {
     console.log(
       `PASS Production Async Dispatch E2E (offer latency: ${offerLatencyMs}ms, DELIVERED)`,
     );
+  }
+
+  if (withExpiry) {
+    const secret = process.env.PAYMENT_WEBHOOK_SECRET;
+    if (!secret) throw new Error('PAYMENT_WEBHOOK_SECRET must be set for --with-expiry');
+
+    const evalRes = await fetch(`${baseUrl}/api/eval/actors`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        riders: 2,
+        restaurants: 1,
+        customers: 1,
+        near: { lat: 28.48, lng: 77.12 },
+        rider_capacity: 1,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (evalRes.status !== 200) throw new Error(`eval failed: ${evalRes.status}`);
+    const { riders, restaurants, customers } = await evalRes.json();
+    const [riderA, riderB] = riders;
+    const restId = restaurants[0].id;
+    const restToken = restaurants[0].token;
+    const custToken = customers[0].token;
+
+    const pingRiders = async () => {
+      await Promise.all([
+        fetch(`${baseUrl}/api/riders/${riderA.id}/location`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${riderA.token}` },
+          body: JSON.stringify({ lat: 28.48, lng: 77.12 }),
+          signal: AbortSignal.timeout(10000),
+        }),
+        fetch(`${baseUrl}/api/riders/${riderB.id}/location`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${riderB.token}` },
+          body: JSON.stringify({ lat: 28.49, lng: 77.13 }),
+          signal: AbortSignal.timeout(10000),
+        }),
+      ]);
+    };
+
+    await pingRiders();
+    const pingTimer = setInterval(() => void pingRiders(), 5000);
+
+    try {
+      const createRes = await fetch(`${baseUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${custToken}`,
+          'Idempotency-Key': `expiry-${randomUUID()}`,
+        },
+        body: JSON.stringify({
+          restaurant_id: restId,
+          items: [{ sku: 'ITEM-1', quantity: 1 }],
+          delivery_location: { lat: 28.48, lng: 77.12 },
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (createRes.status !== 201) throw new Error(`createOrder failed: ${createRes.status}`);
+      const order = await createRes.json();
+
+      const ts = Math.floor(Date.now() / 1000);
+      const rawWebhook = JSON.stringify({
+        id: `evt_exp_${randomUUID()}`,
+        type: 'payment.succeeded',
+        data: { order_id: order.id, amount: order.total },
+      });
+      const v1 = createHmac('sha256', secret).update(`${ts}.${rawWebhook}`).digest('hex');
+      const payRes = await fetch(`${baseUrl}/api/payments/webhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Signature': `t=${ts},v1=${v1}` },
+        body: rawWebhook,
+        signal: AbortSignal.timeout(10000),
+      });
+      if (payRes.status !== 200) throw new Error(`webhook failed: ${payRes.status}`);
+
+      await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${restToken}` },
+        body: JSON.stringify({ status: 'ACCEPTED' }),
+        signal: AbortSignal.timeout(10000),
+      });
+
+      const readyStart = performance.now();
+      const readyRes = await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${restToken}` },
+        body: JSON.stringify({ status: 'READY' }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (readyRes.status !== 200) throw new Error(`READY failed: ${readyRes.status}`);
+
+      let offerA;
+      for (let i = 0; i < 15; i++) {
+        const resA = await fetch(`${baseUrl}/api/riders/${riderA.id}/offers`, {
+          headers: { Authorization: `Bearer ${riderA.token}` },
+          signal: AbortSignal.timeout(10000),
+        });
+        const jsonA = await resA.json();
+        offerA = jsonA.offers?.find((o) => o.order_id === order.id);
+        if (offerA) break;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      if (!offerA) throw new Error('Rider A did not receive initial offer within 15s');
+      const firstOfferMs = Math.round(performance.now() - readyStart);
+      const firstOfferObservedAt = performance.now();
+
+      await new Promise((r) => setTimeout(r, 32000));
+
+      let offerB;
+      for (let i = 0; i < 15; i++) {
+        const resB = await fetch(`${baseUrl}/api/riders/${riderB.id}/offers`, {
+          headers: { Authorization: `Bearer ${riderB.token}` },
+          signal: AbortSignal.timeout(10000),
+        });
+        const jsonB = await resB.json();
+        offerB = jsonB.offers?.find((o) => o.order_id === order.id);
+        if (offerB) break;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      if (!offerB) throw new Error('Rider B did not receive replacement offer after 30s expiry');
+      const reassignMs = Math.round(performance.now() - firstOfferObservedAt);
+
+      const lateRes = await fetch(
+        `${baseUrl}/api/riders/${riderA.id}/offers/${offerA.offer_id}/accept`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${riderA.token}` },
+          signal: AbortSignal.timeout(10000),
+        },
+      );
+      if (lateRes.status !== 409)
+        throw new Error(`expected 409 late accept, got ${lateRes.status}`);
+
+      const acceptB = await fetch(
+        `${baseUrl}/api/riders/${riderB.id}/offers/${offerB.offer_id}/accept`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${riderB.token}` },
+          signal: AbortSignal.timeout(10000),
+        },
+      );
+      if (acceptB.status !== 200) throw new Error(`accept B failed: ${acceptB.status}`);
+
+      await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${riderB.token}` },
+        body: JSON.stringify({ status: 'PICKED_UP' }),
+        signal: AbortSignal.timeout(10000),
+      });
+      const deliverB = await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${riderB.token}` },
+        body: JSON.stringify({ status: 'DELIVERED' }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (deliverB.status !== 200) throw new Error(`deliver B failed: ${deliverB.status}`);
+
+      console.log(
+        `PASS Production 30s Expiry & Reassignment (firstOffer: ${firstOfferMs}ms, reassign: ${reassignMs}ms, lateAccept: 409, DELIVERED)`,
+      );
+    } finally {
+      clearInterval(pingTimer);
+    }
   }
 }
 
