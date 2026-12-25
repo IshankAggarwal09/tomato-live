@@ -4,7 +4,8 @@
 
 - **M4 Asynchronous Dispatch Engine & Rider Offers:** Implemented `src/modules/dispatch/dispatch.service.ts` (`FOR UPDATE SKIP LOCKED`, `SAVEPOINT` contention handling, 30s offer expiry, untried-rider preference, bounded retry backoff), `src/workers/dispatchWorker.ts` (`worker:dev`, `worker:start`), `GET /api/riders/:id/offers`, and `POST /api/riders/:id/offers/:offerId/accept` (`clock_timestamp()`, `409 OFFER_EXPIRED` with committed expiration).
 - **M4 Reliability & Production 30s Expiry:** Fixed generation-recovery in `dispatch.consumer.ts` (republishing `currentGeneration` on `OBSOLETE_GENERATION`), made `acceptRiderOffer` use a single `clock_timestamp()` CTE, added `handleDispatchQueueMessage` recovery test, and added `--with-expiry` to `scripts/smoke-production.mjs`.
-- **Tests:** 29 unit tests + 30 integration tests = **59 passing tests**.
+- **M5 Real-Time Order Tracking & Dynamic ETA:** Implemented `src/modules/tracking/` (`eta.service.ts`, `tracking.repository.ts`, `tracking.routes.ts` for `GET /api/orders/:id/track` SSE), added `recoverOverdueDispatchJobs` in `dispatch.service.ts`, documented `/api/orders/{id}/track` in OpenAPI, added `tests/eta.test.ts` + `tests/integration/tracking.test.ts`, and added `--with-tracking` to `scripts/smoke-production.mjs`.
+- **Tests:** 33 unit tests + 31 integration tests = **64 passing tests**.
 
 ## Day 2 Progress — 22 December 2026
 

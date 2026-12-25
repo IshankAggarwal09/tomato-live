@@ -7,6 +7,7 @@ const KNOWN_FLAGS = new Set([
   '--with-order',
   '--with-dispatch',
   '--with-expiry',
+  '--with-tracking',
 ]);
 for (const arg of process.argv.slice(2)) {
   if (!KNOWN_FLAGS.has(arg)) {
@@ -23,6 +24,7 @@ const withLocation = process.argv.includes('--with-location');
 const withOrder = process.argv.includes('--with-order');
 const withDispatch = process.argv.includes('--with-dispatch');
 const withExpiry = process.argv.includes('--with-expiry');
+const withTracking = process.argv.includes('--with-tracking');
 
 async function checkEndpoint(path, expectedStatus, expectedContentType, checkBody) {
   const start = performance.now();
@@ -546,6 +548,145 @@ async function main() {
     } finally {
       clearInterval(pingTimer);
     }
+  }
+
+  if (withTracking) {
+    const secret = process.env.PAYMENT_WEBHOOK_SECRET;
+    if (!secret) throw new Error('PAYMENT_WEBHOOK_SECRET must be set for --with-tracking');
+
+    const evalRes = await fetch(`${baseUrl}/api/eval/actors`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        riders: 1,
+        restaurants: 1,
+        customers: 1,
+        near: { lat: 28.42, lng: 77.08 },
+        rider_capacity: 2,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (evalRes.status !== 200) throw new Error(`eval failed: ${evalRes.status}`);
+    const { riders, restaurants, customers } = await evalRes.json();
+    const rider = riders[0];
+    const restId = restaurants[0].id;
+    const restToken = restaurants[0].token;
+    const custToken = customers[0].token;
+
+    const createRes = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${custToken}`,
+        'Idempotency-Key': `track-${randomUUID()}`,
+      },
+      body: JSON.stringify({
+        restaurant_id: restId,
+        items: [{ sku: 'ITEM-1', quantity: 1 }],
+        delivery_location: { lat: 28.43, lng: 77.09 },
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    const order = await createRes.json();
+
+    const ts = Math.floor(Date.now() / 1000);
+    const rawWebhook = JSON.stringify({
+      id: `evt_trk_${randomUUID()}`,
+      type: 'payment.succeeded',
+      data: { order_id: order.id, amount: order.total },
+    });
+    const v1 = createHmac('sha256', secret).update(`${ts}.${rawWebhook}`).digest('hex');
+    await fetch(`${baseUrl}/api/payments/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Signature': `t=${ts},v1=${v1}` },
+      body: rawWebhook,
+      signal: AbortSignal.timeout(10000),
+    });
+
+    const ac = new AbortController();
+    const sseRes = await fetch(`${baseUrl}/api/orders/${order.id}/track`, {
+      headers: { Authorization: `Bearer ${custToken}` },
+      signal: ac.signal,
+    });
+    if (sseRes.status !== 200) throw new Error(`SSE track failed: ${sseRes.status}`);
+
+    const receivedEvents = [];
+    const reader = sseRes.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    const readLoop = (async () => {
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const frames = buf.split('\n\n');
+          buf = frames.pop() ?? '';
+          for (const f of frames) {
+            const ev = f.split('\n').find((l) => l.startsWith('event: '));
+            const dt = f.split('\n').find((l) => l.startsWith('data: '));
+            if (ev && dt) {
+              receivedEvents.push({ event: ev.slice(7), data: JSON.parse(dt.slice(6)) });
+            }
+          }
+        }
+      } catch {
+        // aborted
+      }
+    })();
+
+    await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${restToken}` },
+      body: JSON.stringify({ status: 'ACCEPTED' }),
+    });
+    await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${restToken}` },
+      body: JSON.stringify({ status: 'READY' }),
+    });
+
+    let offer;
+    for (let i = 0; i < 15; i++) {
+      const oRes = await fetch(`${baseUrl}/api/riders/${rider.id}/offers`, {
+        headers: { Authorization: `Bearer ${rider.token}` },
+      });
+      const oJson = await oRes.json();
+      offer = oJson.offers?.find((o) => o.order_id === order.id);
+      if (offer) break;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (!offer) throw new Error('Rider did not receive offer for tracking smoke');
+
+    await fetch(`${baseUrl}/api/riders/${rider.id}/offers/${offer.offer_id}/accept`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${rider.token}` },
+    });
+    await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
+      body: JSON.stringify({ status: 'PICKED_UP' }),
+    });
+    await fetch(`${baseUrl}/api/riders/${rider.id}/location`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
+      body: JSON.stringify({ lat: 28.425, lng: 77.085 }),
+    });
+    await new Promise((r) => setTimeout(r, 3000));
+    await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
+      body: JSON.stringify({ status: 'DELIVERED' }),
+    });
+
+    await Promise.race([readLoop, new Promise((r) => setTimeout(r, 5000))]);
+    ac.abort();
+
+    const names = receivedEvents.map((e) => e.event);
+    if (!names.includes('snapshot') || !names.includes('delivered')) {
+      throw new Error(`Missing expected SSE events: ${names.join(',')}`);
+    }
+    console.log(`PASS Production SSE Tracking E2E (events: ${names.join(' -> ')})`);
   }
 }
 
