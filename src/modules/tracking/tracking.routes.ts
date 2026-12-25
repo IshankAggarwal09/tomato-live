@@ -5,7 +5,11 @@ import type { Env } from '../../config/env.js';
 import { ForbiddenError, NotFoundError } from '../../lib/errors.js';
 import { authenticate, requireRoles } from '../auth/auth.middleware.js';
 import { calculateEta } from './eta.service.js';
-import { fetchTrackingSnapshot, type TrackingSnapshotRow } from './tracking.repository.js';
+import {
+  fetchOrderEventsSinceVersion,
+  fetchTrackingSnapshot,
+  type TrackingSnapshotRow,
+} from './tracking.repository.js';
 
 const orderIdSchema = z.string().uuid();
 
@@ -106,6 +110,31 @@ export function createTrackingRouter(config: Env, pool: Pool): Router {
         let lastOnline = initial.rider_online;
 
         const initialPayload = buildTrackingPayload(initial, config);
+
+        const lastEventId = req.header('last-event-id');
+        if (lastEventId) {
+          const match = /^v(\d+):r\d+:/.exec(lastEventId.trim());
+          const sinceVersion = match ? Number(match[1]) : Number.NaN;
+          if (
+            Number.isInteger(sinceVersion) &&
+            sinceVersion >= 0 &&
+            sinceVersion < initial.version
+          ) {
+            const missed = await fetchOrderEventsSinceVersion(pool, orderId, sinceVersion);
+            for (const ev of missed) {
+              const evName =
+                ev.event_type === 'RIDER_ASSIGNED'
+                  ? 'rider_assigned'
+                  : ev.event_type === 'ORDER_DELIVERED'
+                    ? 'delivered'
+                    : ev.event_type === 'ORDER_CANCELLED'
+                      ? 'cancelled'
+                      : 'order_status';
+              writeSseEvent(res, `v${ev.order_version}:r0:${evName}`, evName, initialPayload);
+            }
+          }
+        }
+
         writeSseEvent(res, `v${lastVersion}:r${lastRevision}:snapshot`, 'snapshot', initialPayload);
 
         if (initial.status === 'DELIVERED') {
@@ -140,7 +169,6 @@ export function createTrackingRouter(config: Env, pool: Pool): Router {
           }
         };
 
-        req.on('close', cleanup);
         req.on('aborted', cleanup);
         res.on('close', cleanup);
 

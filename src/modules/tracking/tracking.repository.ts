@@ -55,3 +55,24 @@ export async function fetchTrackingSnapshot(
   );
   return rows[0] ?? null;
 }
+
+export interface OrderEventRow {
+  event_type: string;
+  order_version: number;
+  created_at: Date;
+}
+
+export async function fetchOrderEventsSinceVersion(
+  pool: Pool,
+  orderId: string,
+  sinceVersion: number,
+): Promise<OrderEventRow[]> {
+  const { rows } = await pool.query<OrderEventRow>(
+    `SELECT event_type, order_version, created_at
+     FROM order_events
+     WHERE order_id = $1 AND order_version > $2
+     ORDER BY order_version ASC`,
+    [orderId, sinceVersion],
+  );
+  return rows;
+}
