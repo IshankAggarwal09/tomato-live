@@ -13,9 +13,15 @@
       ]
     }
   },
+  "crons": [
+    {
+      "path": "/api/dispatch-recovery",
+      "schedule": "*/15 * * * *"
+    }
+  ],
   "rewrites": [
     {
-      "source": "/((?!swagger-assets/|robots\\.txt|api/dispatch-consumer).*)",
+      "source": "/((?!swagger-assets/|robots\\.txt|api/dispatch-consumer|api/dispatch-recovery).*)",
       "destination": "/api/index"
     }
   ]
