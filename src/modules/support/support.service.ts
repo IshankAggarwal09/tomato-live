@@ -5,14 +5,15 @@ import { logger } from '../../lib/logger.js';
 import type { OrderStatus } from '../orders/orders.types.js';
 import { isSupportedOrderQuestion, selectToolsDeterministically } from './support.fallback.js';
 import type { SupportAiProvider } from './support.provider.js';
-import { fetchSupportOrderRecord } from './support.repository.js';
-import { executeSupportTool } from './support.tools.js';
+import { fetchOrderAuthorization, fetchSupportOrderRecord } from './support.repository.js';
+import { ALLOWED_SUPPORT_TOOLS, executeSupportTool } from './support.tools.js';
 import type {
   DelayReason,
   SupportAskResponse,
   SupportMode,
   SupportToolName,
 } from './support.types.js';
+import { emptyToolArgsSchema } from './support.validation.js';
 
 function renderGroundedAnswer(params: {
   question: string;
@@ -24,7 +25,7 @@ function renderGroundedAnswer(params: {
   riderOnline: boolean;
   delayReason: DelayReason;
   delayExplanation: string;
-  timelineCount?: number;
+  timelineEvents?: Array<{ event_type: string; order_version: number; created_at: string }>;
 }): string {
   if (!isSupportedOrderQuestion(params.question)) {
     return (
@@ -55,13 +56,18 @@ function renderGroundedAnswer(params: {
       parts.push('No rider has been assigned yet.');
     }
 
-    if (params.delayReason !== 'NO_DELAY') {
+    if (params.delayReason !== 'NO_DELAY' && params.delayExplanation) {
       parts.push(params.delayExplanation);
+    } else if (/\b(late|delay|why|slow|kyu|der)\b/i.test(params.question)) {
+      parts.push('No current operational delay is evidenced.');
     }
   }
 
-  if (params.timelineCount !== undefined) {
-    parts.push(`Recorded ${params.timelineCount} timeline events.`);
+  if (params.timelineEvents && params.timelineEvents.length > 0) {
+    const summary = params.timelineEvents
+      .map((e) => `${e.event_type}@${e.created_at}`)
+      .join(' -> ');
+    parts.push(`Timeline: ${summary}.`);
   }
 
   return parts.join(' ');
@@ -79,19 +85,19 @@ export async function askSupport(params: {
 }): Promise<SupportAskResponse> {
   const { orderId, question, actorId, role, requestId, pool, config, provider } = params;
 
-  // Verify resource existence & ownership BEFORE contacting Groq
-  const orderRecord = await fetchSupportOrderRecord(pool, orderId);
-  if (!orderRecord) {
+  // Verify resource existence & ownership BEFORE contacting Groq (no transaction held)
+  const authRecord = await fetchOrderAuthorization(pool, orderId);
+  if (!authRecord) {
     throw new NotFoundError('Order not found.');
   }
-  if (role === 'CUSTOMER' && orderRecord.customer_id !== actorId) {
+  if (role === 'CUSTOMER' && authRecord.customer_id !== actorId) {
     throw new ForbiddenError('You do not have permission to access this order.');
   }
 
   let mode: SupportMode = 'fallback';
   let fallbackReason: string | undefined;
   let providerLatencyMs: number | undefined;
-  let selectedTools: SupportToolName[] = [];
+  let providerSelectedTools: SupportToolName[] = [];
 
   if (provider) {
     try {
@@ -100,20 +106,16 @@ export async function askSupport(params: {
       if (aiResult.toolCalls.length > 0) {
         const validCalls: SupportToolName[] = [];
         for (const tc of aiResult.toolCalls.slice(0, 4)) {
-          if (
-            tc.name === 'get_order_status' ||
-            tc.name === 'get_rider_tracking' ||
-            tc.name === 'get_order_timeline' ||
-            tc.name === 'classify_delay_reason'
-          ) {
-            if (!validCalls.includes(tc.name)) {
-              validCalls.push(tc.name);
-            }
-          } else {
+          if (!ALLOWED_SUPPORT_TOOLS.has(tc.name as SupportToolName)) {
             throw new Error(`Disallowed tool: ${tc.name}`);
           }
+          emptyToolArgsSchema.parse(tc.args);
+          const toolName = tc.name as SupportToolName;
+          if (!validCalls.includes(toolName)) {
+            validCalls.push(toolName);
+          }
         }
-        selectedTools = validCalls;
+        providerSelectedTools = validCalls;
         mode = 'ai';
       } else {
         fallbackReason = 'empty_tool_selection';
@@ -126,11 +128,18 @@ export async function askSupport(params: {
     fallbackReason = config.AI_SUPPORT_ENABLED ? 'missing_api_key' : 'ai_disabled';
   }
 
-  if (mode === 'fallback') {
-    selectedTools = selectToolsDeterministically(question);
+  const selectedTools =
+    mode === 'ai' ? providerSelectedTools : selectToolsDeterministically(question);
+
+  // Fetch fresh consistent order record after provider call
+  const orderRecord = await fetchSupportOrderRecord(pool, orderId);
+  if (!orderRecord) {
+    throw new NotFoundError('Order not found.');
+  }
+  if (role === 'CUSTOMER' && orderRecord.customer_id !== actorId) {
+    throw new ForbiddenError('You do not have permission to access this order.');
   }
 
-  // Always ensure status, tracking, and delay are grounded from verified tools
   const toolsToExecute = new Set<SupportToolName>(selectedTools);
   toolsToExecute.add('get_order_status');
   toolsToExecute.add('get_rider_tracking');
@@ -143,7 +152,8 @@ export async function askSupport(params: {
   let delayReason: DelayReason = 'NO_DELAY';
   let delayExplanation = '';
   let delayEvidence: Record<string, unknown> = {};
-  let timelineCount: number | undefined;
+  let timelineEvents:
+    Array<{ event_type: string; order_version: number; created_at: string }> | undefined;
 
   for (const toolName of toolsToExecute) {
     const executed = await executeSupportTool(toolName, {}, orderId, pool, config);
@@ -157,7 +167,13 @@ export async function askSupport(params: {
       delayExplanation = String(executed.result.explanation ?? '');
       delayEvidence = (executed.result.evidence as Record<string, unknown>) ?? {};
     } else if (executed.name === 'get_order_timeline') {
-      timelineCount = Array.isArray(executed.result.events) ? executed.result.events.length : 0;
+      timelineEvents = Array.isArray(executed.result.events)
+        ? (executed.result.events as Array<{
+            event_type: string;
+            order_version: number;
+            created_at: string;
+          }>)
+        : undefined;
     }
   }
 
@@ -171,13 +187,14 @@ export async function askSupport(params: {
     riderOnline,
     delayReason,
     delayExplanation,
-    timelineCount,
+    timelineEvents,
   });
 
   logger.info(
     {
       request_id: requestId,
       mode,
+      provider_selected_tools: providerSelectedTools,
       tools_used: toolsUsed,
       provider_latency_ms: providerLatencyMs,
       fallback_reason: fallbackReason,

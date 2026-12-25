@@ -5,8 +5,10 @@ export interface DelayEvidenceInput {
   status: OrderStatus;
   payment_status: string;
   created_at: Date;
+  paid_at: Date | null;
   accepted_at: Date | null;
   ready_at: Date | null;
+  assigned_at: Date | null;
   picked_up_at: Date | null;
   assigned_rider_id: string | null;
   rider_online: boolean;
@@ -41,7 +43,14 @@ export function classifyOrderDelay(input: DelayEvidenceInput): DelayClassificati
   }
 
   if (input.status === 'PLACED') {
-    const waitMs = nowMs - input.created_at.getTime();
+    if (!input.paid_at) {
+      return {
+        delay_reason: 'UNKNOWN',
+        explanation: 'Payment confirmation timestamp is unavailable.',
+        evidence: { status: input.status },
+      };
+    }
+    const waitMs = nowMs - input.paid_at.getTime();
     if (waitMs > THRESHOLDS_MS.ACCEPTANCE) {
       return {
         delay_reason: 'RESTAURANT_ACCEPTANCE_DELAY',
@@ -51,14 +60,20 @@ export function classifyOrderDelay(input: DelayEvidenceInput): DelayClassificati
     }
     return {
       delay_reason: 'NO_DELAY',
-      explanation: 'Order was recently placed and is awaiting restaurant acceptance.',
+      explanation: 'Order was recently paid and is awaiting restaurant acceptance.',
       evidence: { wait_seconds: Math.round(waitMs / 1000) },
     };
   }
 
   if (input.status === 'ACCEPTED') {
-    const baseTime = input.accepted_at ?? input.created_at;
-    const prepMs = nowMs - baseTime.getTime();
+    if (!input.accepted_at) {
+      return {
+        delay_reason: 'UNKNOWN',
+        explanation: 'Restaurant acceptance timestamp is unavailable.',
+        evidence: { status: input.status },
+      };
+    }
+    const prepMs = nowMs - input.accepted_at.getTime();
     if (prepMs > THRESHOLDS_MS.PREPARATION) {
       return {
         delay_reason: 'RESTAURANT_PREPARATION_DELAY',
@@ -74,8 +89,14 @@ export function classifyOrderDelay(input: DelayEvidenceInput): DelayClassificati
   }
 
   if (input.status === 'READY' && !input.assigned_rider_id) {
-    const baseTime = input.ready_at ?? input.created_at;
-    const waitMs = nowMs - baseTime.getTime();
+    if (!input.ready_at) {
+      return {
+        delay_reason: 'UNKNOWN',
+        explanation: 'Order ready timestamp is unavailable.',
+        evidence: { status: input.status },
+      };
+    }
+    const waitMs = nowMs - input.ready_at.getTime();
     if (input.expired_offers_count > 0) {
       return {
         delay_reason: 'OFFER_EXPIRED',
@@ -109,12 +130,18 @@ export function classifyOrderDelay(input: DelayEvidenceInput): DelayClassificati
   }
 
   if (input.status === 'READY' && input.assigned_rider_id) {
-    const baseTime = input.ready_at ?? input.created_at;
-    const pickupWaitMs = nowMs - baseTime.getTime();
+    if (!input.assigned_at) {
+      return {
+        delay_reason: 'UNKNOWN',
+        explanation: 'Rider assignment timestamp is unavailable.',
+        evidence: { status: input.status },
+      };
+    }
+    const pickupWaitMs = nowMs - input.assigned_at.getTime();
     if (pickupWaitMs > THRESHOLDS_MS.PICKUP) {
       return {
         delay_reason: 'PICKUP_DELAY',
-        explanation: 'The assigned rider is on the way to pick up your order from the restaurant.',
+        explanation: 'The assigned rider has not picked up the order from the restaurant yet.',
         evidence: { pickup_wait_seconds: Math.round(pickupWaitMs / 1000) },
       };
     }
@@ -124,7 +151,7 @@ export function classifyOrderDelay(input: DelayEvidenceInput): DelayClassificati
     delay_reason: 'NO_DELAY',
     explanation:
       input.status === 'PICKED_UP'
-        ? 'Your rider has picked up the order and is on the way.'
+        ? 'Your rider has picked up the order.'
         : 'Your order is progressing normally.',
     evidence: { status: input.status, rider_online: input.rider_online },
   };
