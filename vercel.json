@@ -2,9 +2,21 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "regions": ["sin1"],
   "outputDirectory": "public",
+  "functions": {
+    "api/dispatch-consumer.ts": {
+      "experimentalTriggers": [
+        {
+          "type": "queue/v2beta",
+          "topic": "tomato-dispatch",
+          "consumer": "dispatch-consumer",
+          "maxConcurrency": 5
+        }
+      ]
+    }
+  },
   "rewrites": [
     {
-      "source": "/((?!swagger-assets/|robots\\.txt).*)",
+      "source": "/((?!swagger-assets/|robots\\.txt|api/dispatch-consumer).*)",
       "destination": "/api/index"
     }
   ]
