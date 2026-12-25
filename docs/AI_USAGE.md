@@ -33,3 +33,5 @@
 - **Work Performed:** Implemented `src/modules/dispatch/dispatch.service.ts`, `src/workers/dispatchWorker.ts`, `src/modules/riders/offers.service.ts`, `GET /api/riders/:id/offers`, `POST /api/riders/:id/offers/:offerId/accept`, updated `nearbyRiders.ts` (`excludeOrderId`), connected OpenAPI schemas, and added `tests/integration/dispatch.test.ts`.
 - **Verification:** `npm run check` (29/29 unit), `npm run test:integration` (28/28 integration = 57 total), and `npm run build` all passed.
 - **M4 Reliability Audit & 30s Expiry Smoke:** Fixed generation recovery on `OBSOLETE_GENERATION` in `dispatch.consumer.ts`, made `acceptRiderOffer` atomic with a single `clock_timestamp()` CTE, added `--with-expiry` to `scripts/smoke-production.mjs`, and verified `29` unit + `30` integration = `59` passing tests.
+
+- **25 December 2026 (Day 3 Final)**: Completed M4 dispatch recovery (`@vercel/schedules`), M5 SSE tracking (`Last-Event-ID` historical replay, `drain` backpressure, JWT expiry), 5-ping production tracking smoke, and 100-connection movement benchmark (`500/500` matched deliveries, `85` total passing tests).

@@ -50,3 +50,23 @@
 
 1. Run remote Neon migrations (`npm run db:remote:migrate`) and verify Vercel Hobby (`sin1`) deployment.
 2. Implement **M2 (Order Management & Idempotency)** and **M6 (Payment Webhook)**.
+
+---
+
+## Day 3 — Final Completion Summary (25 December 2026)
+
+### Completed Features
+- **M4 Asynchronous Dispatch Engine**: Durable `dispatch_jobs` in PostgreSQL, `@vercel/queue` consumer (`api/dispatch-consumer.ts`), canonical lock ordering (`dispatch_jobs -> orders -> rider_offers -> rider_capacity_slots`), `FOR UPDATE SKIP LOCKED`, capacity slot reservations, partial unique indexes, strict 30s offer expiration (`accepted_at < expires_at`), automatic reassignment, atomic rider acceptance, and private 15-minute `@vercel/schedules` recovery (`api/dispatch-recovery.ts`).
+- **M5 Real-Time SSE Order Tracking & Dynamic ETA**: Authenticated `GET /api/orders/:id/track`, `Last-Event-ID` historical replay with lifecycle status reconstruction, `drain`-aware backpressure (`sseWriter.ts`), midstream JWT expiration cleanup, 60s rider offline detection, and `calculateEta()` service.
+- **Production Smoke & Local Benchmarks**: 5-ping + `Last-Event-ID` production SSE tracking smoke (`smoke:prod -- --with-tracking`), 30s expiry & reassignment smoke (`--with-expiry`), isolated geographic dispatch smoke (`--with-dispatch`), and 100-connection local SSE movement benchmark (`benchmark:tracking` with `2000ms` poll / `5000ms` ping, `500/500` matched deliveries, `0` missing/duplicate/incorrect).
+
+### Known Limitations
+- Autonomous 15-minute `@vercel/schedules` execution in production has not been observed yet.
+- 50,000 daily orders and 300 orders in 120 seconds have not been load-tested yet.
+
+### Day 4 Handover
+1. **M7 AI Support**: Implement grounded tool-calling support assistant.
+2. **Operational Delay Classification**: Classify kitchen prep vs rider pickup vs transit delays.
+3. **Simulator**: 200 orders and 100 moving riders.
+4. **Evaluation Load Test**: 300 orders in 120 seconds.
+5. **Remaining Bonus Features & Scheduled Recovery Verification**.
