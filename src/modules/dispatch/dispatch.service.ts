@@ -313,16 +313,17 @@ export async function recoverOverdueDispatchJobs(
     [batchSize],
   );
 
+  const recoveryBucket = Math.floor(Date.now() / (15 * 60 * 1000));
   let recovered = 0;
   for (const row of rows) {
     try {
       await publisher.publish(
         { job_id: row.id, generation: row.generation },
-        { idempotencyKey: `${row.id}:g${row.generation}` },
+        { idempotencyKey: `${row.id}:g${row.generation}:rec:${recoveryBucket}` },
       );
       recovered++;
     } catch {
-      // Best-effort recovery; next pass will retry.
+      // Best-effort recovery; next pass will retry without starving later jobs.
     }
   }
   return recovered;

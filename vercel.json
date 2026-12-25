@@ -11,14 +11,21 @@
           "maxConcurrency": 5
         }
       ]
+    },
+    "api/dispatch-recovery.ts": {
+      "experimentalTriggers": [
+        {
+          "type": "schedule/v1beta"
+        }
+      ]
     }
   },
-  "crons": [
-    {
-      "path": "/api/dispatch-recovery",
-      "schedule": "*/15 * * * *"
+  "schedules": {
+    "dispatch-recovery": {
+      "schedule": "*/15 * * * *",
+      "function": "api/dispatch-recovery"
     }
-  ],
+  },
   "rewrites": [
     {
       "source": "/((?!swagger-assets/|robots\\.txt|api/dispatch-consumer|api/dispatch-recovery).*)",
