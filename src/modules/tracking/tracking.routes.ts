@@ -165,16 +165,14 @@ export function createTrackingRouter(config: Env, pool: Pool): Router {
             sinceVersion >= 0 &&
             sinceVersion < initial.version
           ) {
-            const missed = await fetchOrderEventsSinceVersion(
-              pool,
-              orderId,
-              sinceVersion,
-              initial.version,
-            );
+            const allEvents = await fetchOrderEventsSinceVersion(pool, orderId, 0, initial.version);
             let replayStatus = 'PLACED';
-            for (const ev of missed) {
+            for (const ev of allEvents) {
+              if (ev.event_type !== 'PAYMENT_SUCCEEDED') {
+                replayStatus = reconstructHistoricalStatus(ev, replayStatus);
+              }
+              if (ev.order_version <= sinceVersion) continue;
               if (ev.event_type === 'PAYMENT_SUCCEEDED') continue;
-              replayStatus = reconstructHistoricalStatus(ev, replayStatus);
               const evName =
                 ev.event_type === 'RIDER_ASSIGNED'
                   ? 'rider_assigned'

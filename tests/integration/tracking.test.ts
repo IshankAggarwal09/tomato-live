@@ -343,4 +343,86 @@ describe('M5 Real-Time SSE Order Tracking Integration Tests', () => {
       .set('Authorization', `Bearer ${restToken}`);
     expect(wrongRole.status).toBe(403);
   });
+
+  it('reconstructs READY status when reconnecting after READY with missed RIDER_ASSIGNED', async () => {
+    const evalRes = await request(app)
+      .post('/api/eval/actors')
+      .send({
+        riders: 1,
+        restaurants: 1,
+        customers: 1,
+        near: { lat: 28.6139, lng: 77.209 },
+        rider_capacity: 2,
+      });
+    const rider = evalRes.body.riders[0] as { id: string; token: string };
+    const restId = evalRes.body.restaurants[0].id as string;
+    const restToken = evalRes.body.restaurants[0].token as string;
+    const custToken = evalRes.body.customers[0].token as string;
+
+    await request(app)
+      .post(`/api/riders/${rider.id}/location`)
+      .set('Authorization', `Bearer ${rider.token}`)
+      .send({ lat: 28.614, lng: 77.21 });
+
+    const orderRes = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${custToken}`)
+      .set('Idempotency-Key', 'track-mid-replay-1')
+      .send({
+        restaurant_id: restId,
+        items: [{ sku: 'ITEM-1', quantity: 1 }],
+        delivery_location: { lat: 28.63, lng: 77.22 },
+      });
+    const orderId = orderRes.body.id as string;
+
+    const signed = signWebhook({
+      id: 'evt_track_mid_replay_1',
+      type: 'payment.succeeded',
+      data: { order_id: orderId, amount: 15000 },
+    });
+    await request(app)
+      .post('/api/payments/webhook')
+      .set('Content-Type', 'application/json')
+      .set('X-Signature', signed.header)
+      .send(signed.raw);
+    await request(app)
+      .post(`/api/orders/${orderId}/status`)
+      .set('Authorization', `Bearer ${restToken}`)
+      .send({ status: 'ACCEPTED' });
+    const readyRes = await request(app)
+      .post(`/api/orders/${orderId}/status`)
+      .set('Authorization', `Bearer ${restToken}`)
+      .send({ status: 'READY' });
+    const readyVersion = readyRes.body.version as number;
+
+    await processDueDispatchJobs(pool, { radiusMeters: 5000, retryBackoffMs: 3000, batchSize: 10 });
+    const offersRes = await request(app)
+      .get(`/api/riders/${rider.id}/offers`)
+      .set('Authorization', `Bearer ${rider.token}`);
+    const offerId = offersRes.body.offers[0].offer_id as string;
+    await request(app)
+      .post(`/api/riders/${rider.id}/offers/${offerId}/accept`)
+      .set('Authorization', `Bearer ${rider.token}`);
+
+    const res = await request(app)
+      .get(`/api/orders/${orderId}/track`)
+      .set('Authorization', `Bearer ${custToken}`)
+      .set('Last-Event-ID', `v${readyVersion}:r0:order_status`)
+      .buffer(true)
+      .parse((resStream, cb) => {
+        let raw = '';
+        resStream.on('data', (chunk: Buffer) => {
+          raw += chunk.toString('utf8');
+          if (raw.includes('event: snapshot')) {
+            resStream.destroy();
+            cb(null, raw);
+          }
+        });
+      });
+
+    expect(res.status).toBe(200);
+    const bodyText = res.body as string;
+    expect(bodyText).toContain('event: rider_assigned');
+    expect(bodyText).toContain('"status":"READY"');
+  });
 });

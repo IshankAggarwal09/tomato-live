@@ -557,10 +557,9 @@ async function main() {
       const firstOfferMs = Math.round(performance.now() - readyStart);
       const firstOfferObservedAt = performance.now();
 
-      await new Promise((r) => setTimeout(r, 32000));
-
       let offerB;
-      for (let i = 0; i < 15; i++) {
+      const reassignDeadline = performance.now() + 45000;
+      while (performance.now() < reassignDeadline) {
         const resB = await fetch(`${baseUrl}/api/riders/${riderB.id}/offers`, {
           headers: { Authorization: `Bearer ${riderB.token}` },
           signal: AbortSignal.timeout(10000),
@@ -568,9 +567,9 @@ async function main() {
         const jsonB = await resB.json();
         offerB = jsonB.offers?.find((o) => o.order_id === order.id);
         if (offerB) break;
-        await new Promise((r) => setTimeout(r, 1000));
+        await new Promise((r) => setTimeout(r, 500));
       }
-      if (!offerB) throw new Error('Rider B did not receive replacement offer after 30s expiry');
+      if (!offerB) throw new Error('Rider B did not receive replacement offer within 45s');
       const reassignMs = Math.round(performance.now() - firstOfferObservedAt);
 
       const lateRes = await fetch(
