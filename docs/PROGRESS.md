@@ -1,5 +1,10 @@
 # Project Progress
 
+## Day 3 Progress — 25 December 2026
+
+- **M4 Asynchronous Dispatch Engine & Rider Offers:** Implemented `src/modules/dispatch/dispatch.service.ts` (`FOR UPDATE SKIP LOCKED`, `SAVEPOINT` contention handling, 30s offer expiry, untried-rider preference, bounded retry backoff), `src/workers/dispatchWorker.ts` (`worker:dev`, `worker:start`), `GET /api/riders/:id/offers`, and `POST /api/riders/:id/offers/:offerId/accept` (`clock_timestamp()`, `409 OFFER_EXPIRED` with committed expiration).
+- **Tests:** 29 unit tests + 28 integration tests = **57 passing tests**.
+
 ## Day 2 Progress — 22 December 2026
 
 - **Remote Migration Safety & Tooling:** Isolated `.env.neon.local` parsing in `src/db/migrateRemote.ts`, added strict `URL` validation (rejecting `-pooler`, `localhost`, `tomato_live_test`, insecure `sslmode`), made `db:status` read-only via `to_regclass`, added `.vercelignore`, `tsconfig.typecheck.json` (covering `api/index.ts`), and pinned `engines.node` to `24.x`.

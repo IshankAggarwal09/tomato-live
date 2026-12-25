@@ -27,3 +27,8 @@
 - **Production Swagger Fix & Smoke Verification:** Replaced `swagger-ui-express` with `swagger-ui-dist` + `scripts/copy-swagger-assets.mjs`, added `scripts/smoke-production.mjs`, and verified `https://tomato-live-ishank.vercel.app` (`25` unit tests, `18` integration tests, all production endpoints + Swagger assets + `/api/eval/actors` + `/api/auth/me` passed).
 - **M2 Orders & M6 Payment Webhooks:** Fixed CI `pretest` Swagger asset generation (`b3597e2`), implemented `restaurants`, `orders` (idempotency + state machine + `dispatch_jobs` enqueue), and `payments` (HMAC-SHA256 `rawBody` webhook + replay protection). Verified `29` unit tests + `21` integration tests = `50` passing tests.
 - **M3 Rider Locations & OpenAPI:** Completed OpenAPI `requestBody` schemas, refined `payments.service.ts` `23505` constraint mapping, implemented `POST /api/riders/:id/location`, updated `findNearbyEligibleRiders` (`actors.is_active`), added `tests/integration/riders.test.ts` and `scripts/benchmark-locations.mjs` (1,000 pings / 712ms), and extended `scripts/smoke-production.mjs` (`--with-location`, `--with-order`). Verified `29` unit + `24` integration = `53` passing tests.
+
+## Day 3 — M4 Asynchronous Dispatch Engine & Rider Offers (25 December 2026)
+
+- **Work Performed:** Implemented `src/modules/dispatch/dispatch.service.ts`, `src/workers/dispatchWorker.ts`, `src/modules/riders/offers.service.ts`, `GET /api/riders/:id/offers`, `POST /api/riders/:id/offers/:offerId/accept`, updated `nearbyRiders.ts` (`excludeOrderId`), connected OpenAPI schemas, and added `tests/integration/dispatch.test.ts`.
+- **Verification:** `npm run check` (29/29 unit), `npm run test:integration` (28/28 integration = 57 total), and `npm run build` all passed.
