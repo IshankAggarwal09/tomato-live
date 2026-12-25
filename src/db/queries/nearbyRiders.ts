@@ -12,6 +12,7 @@ export interface FindNearbyRidersInput {
   radiusMeters: number;
   limit?: number;
   asOf?: Date;
+  excludeOrderId?: string;
 }
 
 /**
@@ -23,7 +24,26 @@ export async function findNearbyEligibleRiders(
   input: FindNearbyRidersInput,
 ): Promise<NearbyRiderCandidate[]> {
   const limit = input.limit ?? 10;
-  const refTimeExpr = input.asOf ? '$5::timestamptz' : 'statement_timestamp()';
+  const params: unknown[] = [input.lng, input.lat, input.radiusMeters, limit];
+
+  let refTimeExpr = 'statement_timestamp()';
+  if (input.asOf) {
+    params.push(input.asOf);
+    refTimeExpr = `$${params.length}::timestamptz`;
+  }
+
+  let excludeClause = '';
+  if (input.excludeOrderId) {
+    params.push(input.excludeOrderId);
+    excludeClause = `
+      AND NOT EXISTS (
+        SELECT 1
+        FROM rider_offers ro_hist
+        WHERE ro_hist.order_id = $${params.length}::uuid
+          AND ro_hist.rider_id = r.id
+          AND ro_hist.status IN ('EXPIRED', 'REJECTED')
+      )`;
+  }
 
   const sql = `
     SELECT
@@ -52,15 +72,11 @@ export async function findNearbyEligibleRiders(
           AND ro.slot_id = rcs.id
           AND ro.status IN ('PENDING', 'ACCEPTED')
       )
+      ${excludeClause}
     GROUP BY r.id, rl.location
     ORDER BY distance_meters ASC, r.id ASC
     LIMIT $4
   `;
-
-  const params: unknown[] = [input.lng, input.lat, input.radiusMeters, limit];
-  if (input.asOf) {
-    params.push(input.asOf);
-  }
 
   const result = await query<NearbyRiderCandidate>(db, sql, params);
   return result.rows;
