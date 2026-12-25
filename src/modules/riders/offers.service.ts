@@ -125,22 +125,25 @@ export async function acceptRiderOffer(
       };
     }
 
-    if (offer.is_expired) {
-      await client.query(
-        `UPDATE rider_offers SET status = 'EXPIRED', released_at = clock_timestamp() WHERE id = $1`,
-        [offer.id],
-      );
+    // Single authoritative clock_timestamp() for both expiration check and persistence.
+    const decisionRes = await client.query<{ status: string }>(
+      `WITH clk AS (SELECT clock_timestamp() AS ts)
+       UPDATE rider_offers
+       SET status = CASE WHEN (SELECT ts FROM clk) < expires_at THEN 'ACCEPTED' ELSE 'EXPIRED' END,
+           accepted_at = CASE WHEN (SELECT ts FROM clk) < expires_at THEN (SELECT ts FROM clk) ELSE NULL END,
+           released_at = CASE WHEN (SELECT ts FROM clk) < expires_at THEN NULL ELSE (SELECT ts FROM clk) END
+       WHERE id = $1 AND status = 'PENDING'
+       RETURNING status`,
+      [offer.id],
+    );
+
+    if (decisionRes.rows[0]?.status !== 'ACCEPTED') {
       return {
         ok: false,
         code: 'OFFER_EXPIRED',
         message: 'Offer has expired.',
       };
     }
-
-    await client.query(
-      `UPDATE rider_offers SET status = 'ACCEPTED', accepted_at = clock_timestamp() WHERE id = $1`,
-      [offer.id],
-    );
 
     await client.query(
       `UPDATE dispatch_jobs

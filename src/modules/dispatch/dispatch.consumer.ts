@@ -38,6 +38,17 @@ export async function handleDispatchQueueMessage(
     if (!published) {
       throw new Error(`Failed to publish next dispatch generation for job ${msg.job_id}`);
     }
+  } else if (outcome.outcome === 'OBSOLETE_GENERATION') {
+    // Republish the current valid generation using its deterministic idempotency key
+    // so lost next-gen notifications recover without duplicating already-published ones.
+    await publishDispatchMessageSafely(
+      publisher,
+      { job_id: msg.job_id, generation: outcome.currentGeneration },
+      {
+        delaySeconds: outcome.isDue ? undefined : outcome.delaySeconds,
+        idempotencyKey: `${msg.job_id}:g${outcome.currentGeneration}`,
+      },
+    );
   } else if (outcome.outcome === 'FUTURE_JOB') {
     const published = await publishDispatchMessageSafely(
       publisher,

@@ -17,7 +17,12 @@ export function getProgressiveBackoffMs(retryCount: number, baseMs: number): num
 export type DispatchOutcome =
   | { outcome: 'MISSING_JOB' }
   | { outcome: 'COMPLETED_JOB' }
-  | { outcome: 'OBSOLETE_GENERATION' }
+  | {
+      outcome: 'OBSOLETE_GENERATION';
+      currentGeneration: number;
+      delaySeconds: number;
+      isDue: boolean;
+    }
   | { outcome: 'FUTURE_JOB'; delaySeconds: number; generation: number }
   | { outcome: 'LOCK_CONTENTION' }
   | { outcome: 'CANCELLED' }
@@ -75,7 +80,12 @@ export async function processSingleDispatchJob(
       return { outcome: 'COMPLETED_JOB' };
     }
     if (expectedGeneration !== undefined && job.generation !== expectedGeneration) {
-      return { outcome: 'OBSOLETE_GENERATION' };
+      return {
+        outcome: 'OBSOLETE_GENERATION',
+        currentGeneration: job.generation,
+        delaySeconds: job.is_due ? 0 : job.delay_seconds,
+        isDue: job.is_due,
+      };
     }
     if (!job.is_due) {
       return { outcome: 'FUTURE_JOB', delaySeconds: job.delay_seconds, generation: job.generation };
