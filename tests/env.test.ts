@@ -29,6 +29,9 @@ describe('Environment configuration', () => {
       ETA_AVG_SPEED_KMH: 20,
       ETA_ROAD_FACTOR: 1.3,
       ETA_PICKUP_HANDLING_SECONDS: 120,
+      GROQ_MODEL: 'openai/gpt-oss-20b',
+      AI_SUPPORT_ENABLED: true,
+      AI_SUPPORT_TIMEOUT_MS: 5000,
     });
   });
 
