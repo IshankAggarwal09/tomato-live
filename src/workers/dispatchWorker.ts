@@ -8,8 +8,16 @@ if (env.NODE_ENV === 'production') {
   throw new Error('Local polling worker must not run in production');
 }
 
+if (env.DATABASE_URL) {
+  const host = new URL(env.DATABASE_URL).hostname.toLowerCase();
+  if (host !== '127.0.0.1' && host !== 'localhost') {
+    throw new Error('Local polling worker may only connect to localhost/127.0.0.1');
+  }
+}
+
 const pool = getPool(env);
 let running = true;
+let activeTick: Promise<void> | null = null;
 
 async function tick(): Promise<void> {
   if (!running) return;
@@ -23,7 +31,9 @@ async function tick(): Promise<void> {
     logger.error({ err: err instanceof Error ? err.message : err }, 'Dispatch worker tick failed');
   }
   if (running) {
-    setTimeout(tick, env.DISPATCH_POLL_INTERVAL_MS).unref();
+    setTimeout(() => {
+      activeTick = tick();
+    }, env.DISPATCH_POLL_INTERVAL_MS);
   }
 }
 
@@ -35,11 +45,14 @@ logger.info(
   },
   'TOMATO LIVE dispatch worker started',
 );
-void tick();
+activeTick = tick();
 
 async function shutdown(signal: string): Promise<void> {
   running = false;
   logger.info({ signal }, 'Dispatch worker shutting down');
+  if (activeTick) {
+    await activeTick;
+  }
   await closePool();
   process.exit(0);
 }

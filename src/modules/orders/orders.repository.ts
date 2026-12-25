@@ -230,12 +230,17 @@ export async function updateOrderStatus(
   return rows[0]!;
 }
 
-export async function enqueueDispatchJob(client: PoolClient, orderId: string): Promise<void> {
-  await client.query(
-    `INSERT INTO dispatch_jobs (order_id, status)
-     VALUES ($1, 'PENDING')`,
+export async function enqueueDispatchJob(
+  client: PoolClient,
+  orderId: string,
+): Promise<{ id: string; generation: number }> {
+  const { rows } = await client.query<{ id: string; generation: number }>(
+    `INSERT INTO dispatch_jobs (order_id, status, generation)
+     VALUES ($1, 'PENDING', 1)
+     RETURNING id, generation`,
     [orderId],
   );
+  return rows[0]!;
 }
 
 export async function completeAcceptedOfferOnDelivery(

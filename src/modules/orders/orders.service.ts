@@ -3,6 +3,11 @@ import type { Pool } from 'pg';
 import { withTransaction } from '../../db/transaction.js';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../../lib/errors.js';
 import type { AuthContext } from '../auth/auth.types.js';
+import {
+  createDefaultQueuePublisher,
+  type DispatchQueuePublisher,
+  publishDispatchMessageSafely,
+} from '../dispatch/dispatch.queue.js';
 import { validateOrderTransition } from './orderStateMachine.js';
 import {
   acquireIdempotencyLock,
@@ -188,8 +193,11 @@ export async function transitionOrderStatus(
   orderId: string,
   auth: AuthContext,
   input: UpdateOrderStatusInput,
+  publisher: DispatchQueuePublisher = createDefaultQueuePublisher(),
 ): Promise<OrderResponse> {
-  return withTransaction(pool, async (client) => {
+  let enqueuedJob: { id: string; generation: number } | undefined;
+
+  const response = await withTransaction(pool, async (client) => {
     const row = await findOrderById(client, orderId, true);
     if (!row) {
       throw new NotFoundError('Order not found.');
@@ -208,7 +216,7 @@ export async function transitionOrderStatus(
     const updated = await updateOrderStatus(client, orderId, input.status);
 
     if (input.status === 'READY') {
-      await enqueueDispatchJob(client, orderId);
+      enqueuedJob = await enqueueDispatchJob(client, orderId);
     } else if (input.status === 'DELIVERED') {
       await completeAcceptedOfferOnDelivery(client, orderId);
     }
@@ -224,4 +232,13 @@ export async function transitionOrderStatus(
     const items = await findOrderItems(client, orderId);
     return mapOrderResponse(updated, items, row.assigned_rider_id);
   });
+
+  if (enqueuedJob) {
+    await publishDispatchMessageSafely(publisher, {
+      job_id: enqueuedJob.id,
+      generation: enqueuedJob.generation,
+    });
+  }
+
+  return response;
 }

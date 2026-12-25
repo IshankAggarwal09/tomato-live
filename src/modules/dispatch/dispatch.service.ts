@@ -1,36 +1,84 @@
 import type { DatabaseError, Pool } from 'pg';
 import { findNearbyEligibleRiders } from '../../db/queries/nearbyRiders.js';
-import { withTransaction } from '../../db/transaction.js';
+import { withDeadlockRetry } from '../../db/transaction.js';
 
 export interface DispatchOptions {
   radiusMeters: number;
   retryBackoffMs: number;
 }
 
+const PROGRESSIVE_BACKOFF_MS = [2000, 4000, 8000, 15000, 30000, 60000] as const;
+
+export function getProgressiveBackoffMs(retryCount: number, baseMs: number): number {
+  const idx = Math.min(retryCount, PROGRESSIVE_BACKOFF_MS.length - 1);
+  return Math.max(baseMs, PROGRESSIVE_BACKOFF_MS[idx] ?? baseMs);
+}
+
 export type DispatchOutcome =
-  | { outcome: 'SKIPPED' }
+  | { outcome: 'MISSING_JOB' }
+  | { outcome: 'COMPLETED_JOB' }
+  | { outcome: 'OBSOLETE_GENERATION' }
+  | { outcome: 'FUTURE_JOB'; delaySeconds: number; generation: number }
+  | { outcome: 'LOCK_CONTENTION' }
   | { outcome: 'CANCELLED' }
   | { outcome: 'ALREADY_ASSIGNED' }
-  | { outcome: 'WAITING_FOR_EXPIRY' }
-  | { outcome: 'OFFER_CREATED'; offerId: string; riderId: string; orderId: string }
-  | { outcome: 'NO_RIDERS_AVAILABLE' };
+  | {
+      outcome: 'OFFER_CREATED';
+      offerId: string;
+      riderId: string;
+      orderId: string;
+      nextGeneration: number;
+      delaySeconds: number;
+    }
+  | { outcome: 'NO_RIDERS_AVAILABLE'; nextGeneration: number; delaySeconds: number };
 
 export async function processSingleDispatchJob(
   pool: Pool,
   jobId: string,
   options: DispatchOptions,
+  expectedGeneration?: number,
 ): Promise<DispatchOutcome> {
-  return withTransaction(pool, async (client) => {
-    const jobRes = await client.query<{ id: string; order_id: string; round: number }>(
-      `SELECT id, order_id, round
+  return withDeadlockRetry(pool, async (client) => {
+    const jobRes = await client.query<{
+      id: string;
+      order_id: string;
+      round: number;
+      generation: number;
+      retry_count: number;
+      status: string;
+      is_due: boolean;
+      delay_seconds: number;
+    }>(
+      `SELECT
+         id, order_id, round, generation, retry_count, status,
+         (run_at <= statement_timestamp()) AS is_due,
+         GREATEST(1, CEIL(EXTRACT(EPOCH FROM (run_at - statement_timestamp()))))::int AS delay_seconds
        FROM dispatch_jobs
-       WHERE id = $1 AND status = 'PENDING' AND run_at <= statement_timestamp()
+       WHERE id = $1
        FOR UPDATE SKIP LOCKED`,
       [jobId],
     );
+
     const job = jobRes.rows[0];
     if (!job) {
-      return { outcome: 'SKIPPED' };
+      const exists = await client.query<{ status: string }>(
+        `SELECT status FROM dispatch_jobs WHERE id = $1`,
+        [jobId],
+      );
+      if (!exists.rows[0]) {
+        return { outcome: 'MISSING_JOB' };
+      }
+      return { outcome: 'LOCK_CONTENTION' };
+    }
+
+    if (job.status !== 'PENDING') {
+      return { outcome: 'COMPLETED_JOB' };
+    }
+    if (expectedGeneration !== undefined && job.generation !== expectedGeneration) {
+      return { outcome: 'OBSOLETE_GENERATION' };
+    }
+    if (!job.is_due) {
+      return { outcome: 'FUTURE_JOB', delaySeconds: job.delay_seconds, generation: job.generation };
     }
 
     const orderRes = await client.query<{
@@ -38,13 +86,9 @@ export async function processSingleDispatchJob(
       status: string;
       payment_status: string;
       restaurant_id: string;
-    }>(
-      `SELECT id, status, payment_status, restaurant_id
-       FROM orders
-       WHERE id = $1
-       FOR UPDATE`,
-      [job.order_id],
-    );
+    }>(`SELECT id, status, payment_status, restaurant_id FROM orders WHERE id = $1 FOR UPDATE`, [
+      job.order_id,
+    ]);
     const order = orderRes.rows[0];
     if (!order || order.status !== 'READY' || order.payment_status !== 'SUCCEEDED') {
       await client.query(
@@ -66,8 +110,15 @@ export async function processSingleDispatchJob(
       return { outcome: 'ALREADY_ASSIGNED' };
     }
 
-    const pendingRes = await client.query<{ id: string; is_expired: boolean; expires_at: Date }>(
-      `SELECT id, (expires_at <= statement_timestamp()) AS is_expired, expires_at
+    const pendingRes = await client.query<{
+      id: string;
+      is_expired: boolean;
+      delay_seconds: number;
+    }>(
+      `SELECT
+         id,
+         (expires_at <= statement_timestamp()) AS is_expired,
+         GREATEST(1, CEIL(EXTRACT(EPOCH FROM (expires_at - statement_timestamp()))))::int AS delay_seconds
        FROM rider_offers
        WHERE order_id = $1 AND status = 'PENDING'
        FOR UPDATE`,
@@ -76,25 +127,31 @@ export async function processSingleDispatchJob(
     const pendingOffer = pendingRes.rows[0];
     if (pendingOffer) {
       if (!pendingOffer.is_expired) {
+        const nextGen = job.generation + 1;
         await client.query(
-          `UPDATE dispatch_jobs SET run_at = $2, updated_at = statement_timestamp() WHERE id = $1`,
-          [job.id, pendingOffer.expires_at],
+          `UPDATE dispatch_jobs
+           SET run_at = (SELECT expires_at FROM rider_offers WHERE id = $2),
+               generation = $3,
+               updated_at = statement_timestamp()
+           WHERE id = $1`,
+          [job.id, pendingOffer.id, nextGen],
         );
-        return { outcome: 'WAITING_FOR_EXPIRY' };
+        return {
+          outcome: 'FUTURE_JOB',
+          delaySeconds: pendingOffer.delay_seconds,
+          generation: nextGen,
+        };
       }
 
       await client.query(
-        `UPDATE rider_offers
-         SET status = 'EXPIRED', released_at = statement_timestamp()
-         WHERE id = $1`,
+        `UPDATE rider_offers SET status = 'EXPIRED', released_at = statement_timestamp() WHERE id = $1`,
         [pendingOffer.id],
       );
     }
 
     const restRes = await client.query<{ lng: number; lat: number }>(
       `SELECT ST_X(location::geometry) AS lng, ST_Y(location::geometry) AS lat
-       FROM restaurants
-       WHERE id = $1`,
+       FROM restaurants WHERE id = $1`,
       [order.restaurant_id],
     );
     const rest = restRes.rows[0]!;
@@ -103,7 +160,7 @@ export async function processSingleDispatchJob(
       lng: rest.lng,
       lat: rest.lat,
       radiusMeters: options.radiusMeters,
-      limit: 25,
+      limit: 50,
       excludeOrderId: order.id,
     });
 
@@ -112,7 +169,7 @@ export async function processSingleDispatchJob(
         lng: rest.lng,
         lat: rest.lat,
         radiusMeters: options.radiusMeters,
-        limit: 25,
+        limit: 50,
       });
     }
 
@@ -136,7 +193,7 @@ export async function processSingleDispatchJob(
         );
         const slot = slotRes.rows[0];
         if (!slot) {
-          await client.query('ROLLBACK TO SAVEPOINT sp_offer');
+          await client.query('RELEASE SAVEPOINT sp_offer');
           continue;
         }
 
@@ -153,11 +210,12 @@ export async function processSingleDispatchJob(
         await client.query('RELEASE SAVEPOINT sp_offer');
 
         const offer = offerRes.rows[0]!;
+        const nextGen = job.generation + 1;
         await client.query(
           `UPDATE dispatch_jobs
-           SET run_at = $2, round = round + 1, updated_at = statement_timestamp()
+           SET run_at = $2, round = round + 1, generation = $3, updated_at = statement_timestamp()
            WHERE id = $1`,
-          [job.id, offer.expires_at],
+          [job.id, offer.expires_at, nextGen],
         );
 
         return {
@@ -165,26 +223,41 @@ export async function processSingleDispatchJob(
           offerId: offer.id,
           riderId: candidate.rider_id,
           orderId: order.id,
+          nextGeneration: nextGen,
+          delaySeconds: 30,
         };
       } catch (err) {
         await client.query('ROLLBACK TO SAVEPOINT sp_offer');
+        await client.query('RELEASE SAVEPOINT sp_offer');
         const dbErr = err as DatabaseError;
-        if (dbErr?.code === '23505') {
+        if (
+          dbErr?.code === '23505' &&
+          (dbErr.constraint === 'uq_rider_offers_live_slot' ||
+            dbErr.constraint === 'uq_rider_offers_live_order')
+        ) {
           continue;
         }
         throw err;
       }
     }
 
+    const backoffMs = getProgressiveBackoffMs(job.retry_count, options.retryBackoffMs);
+    const nextGen = job.generation + 1;
     await client.query(
       `UPDATE dispatch_jobs
        SET run_at = statement_timestamp() + ($2 || ' milliseconds')::interval,
            retry_count = retry_count + 1,
+           generation = $3,
            updated_at = statement_timestamp()
        WHERE id = $1`,
-      [job.id, options.retryBackoffMs],
+      [job.id, backoffMs, nextGen],
     );
-    return { outcome: 'NO_RIDERS_AVAILABLE' };
+
+    return {
+      outcome: 'NO_RIDERS_AVAILABLE',
+      nextGeneration: nextGen,
+      delaySeconds: Math.max(1, Math.ceil(backoffMs / 1000)),
+    };
   });
 }
 
