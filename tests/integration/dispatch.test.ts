@@ -287,4 +287,80 @@ describe('M4 Asynchronous Dispatch & Rider Offers Integration Tests', () => {
     );
     expect(offers2[0]?.rider_id).toBe(r2!.id);
   });
+
+  it('handles duplicate delivery, obsolete generation, early delivery, and no-rider progressive backoff', async () => {
+    const evalRes = await request(app)
+      .post('/api/eval/actors')
+      .send({
+        riders: 1,
+        restaurants: 1,
+        customers: 1,
+        near: { lat: 28.6139, lng: 77.209 },
+        rider_capacity: 1,
+      });
+
+    const rider = evalRes.body.riders[0];
+    const restId = evalRes.body.restaurants[0].id as string;
+    const restToken = evalRes.body.restaurants[0].token as string;
+    const custToken = evalRes.body.customers[0].token as string;
+
+    // Make rider offline so no riders are available initially
+    await pool.query(
+      `UPDATE rider_locations SET received_at = now() - interval '120 seconds' WHERE rider_id = $1`,
+      [rider.id],
+    );
+
+    const orderId = await createPaidReadyOrder(custToken, restId, restToken, 'm4-queue-edge');
+    const { rows: jobRows } = await pool.query<{ id: string }>(
+      `SELECT id FROM dispatch_jobs WHERE order_id = $1`,
+      [orderId],
+    );
+    const jobId = jobRows[0]!.id;
+
+    // 1. No riders available -> progressive backoff + generation 2
+    const noRiderOutcome = await processSingleDispatchJob(
+      pool,
+      jobId,
+      { radiusMeters: 5000, retryBackoffMs: 2000 },
+      1,
+    );
+    expect(noRiderOutcome.outcome).toBe('NO_RIDERS_AVAILABLE');
+    if (noRiderOutcome.outcome === 'NO_RIDERS_AVAILABLE') {
+      expect(noRiderOutcome.nextGeneration).toBe(2);
+      expect(noRiderOutcome.delaySeconds).toBeGreaterThanOrEqual(2);
+    }
+
+    // 2. Obsolete generation (1) is ignored
+    const obsoleteOutcome = await processSingleDispatchJob(
+      pool,
+      jobId,
+      { radiusMeters: 5000, retryBackoffMs: 2000 },
+      1,
+    );
+    expect(obsoleteOutcome.outcome).toBe('OBSOLETE_GENERATION');
+
+    // 3. Early delivery (generation 2 before run_at) returns FUTURE_JOB
+    const earlyOutcome = await processSingleDispatchJob(
+      pool,
+      jobId,
+      { radiusMeters: 5000, retryBackoffMs: 2000 },
+      2,
+    );
+    expect(earlyOutcome.outcome).toBe('FUTURE_JOB');
+
+    // 4. Rider comes online and job becomes due -> OFFER_CREATED
+    await request(app)
+      .post(`/api/riders/${rider.id}/location`)
+      .set('Authorization', `Bearer ${rider.token}`)
+      .send({ lat: 28.6139, lng: 77.209 });
+    await pool.query(`UPDATE dispatch_jobs SET run_at = now() WHERE id = $1`, [jobId]);
+
+    const offerOutcome = await processSingleDispatchJob(
+      pool,
+      jobId,
+      { radiusMeters: 5000, retryBackoffMs: 2000 },
+      2,
+    );
+    expect(offerOutcome.outcome).toBe('OFFER_CREATED');
+  });
 });

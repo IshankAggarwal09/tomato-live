@@ -1,6 +1,13 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import 'dotenv/config';
 
+const KNOWN_FLAGS = new Set(['--with-eval', '--with-location', '--with-order', '--with-dispatch']);
+for (const arg of process.argv.slice(2)) {
+  if (!KNOWN_FLAGS.has(arg)) {
+    throw new Error(`Unknown CLI flag: ${arg}`);
+  }
+}
+
 const baseUrl = (process.env.PROD_BASE_URL ?? 'https://tomato-live-ishank.vercel.app').replace(
   /\/+$/,
   '',
@@ -8,6 +15,7 @@ const baseUrl = (process.env.PROD_BASE_URL ?? 'https://tomato-live-ishank.vercel
 const withEval = process.argv.includes('--with-eval');
 const withLocation = process.argv.includes('--with-location');
 const withOrder = process.argv.includes('--with-order');
+const withDispatch = process.argv.includes('--with-dispatch');
 
 async function checkEndpoint(path, expectedStatus, expectedContentType, checkBody) {
   const start = performance.now();
@@ -233,6 +241,138 @@ async function main() {
     });
     if (cancelRes.status !== 200) throw new Error(`cancel failed: ${cancelRes.status}`);
     console.log('PASS E2E Order + Payment + Accept + Cancel smoke test');
+  }
+
+  if (withDispatch) {
+    const secret = process.env.PAYMENT_WEBHOOK_SECRET;
+    if (!secret) throw new Error('PAYMENT_WEBHOOK_SECRET must be set for --with-dispatch');
+
+    const evalRes = await fetch(`${baseUrl}/api/eval/actors`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        riders: 2,
+        restaurants: 1,
+        customers: 1,
+        near: { lat: 28.55, lng: 77.25 },
+        rider_capacity: 2,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (evalRes.status !== 200) throw new Error(`eval failed: ${evalRes.status}`);
+    const { riders, restaurants, customers } = await evalRes.json();
+    const [riderA, riderB] = riders;
+    const restId = restaurants[0].id;
+    const restToken = restaurants[0].token;
+    const custToken = customers[0].token;
+
+    // Position Rider A at 28.55, 77.25 (closer) and Rider B at 28.56, 77.26 (farther)
+    await fetch(`${baseUrl}/api/riders/${riderA.id}/location`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${riderA.token}` },
+      body: JSON.stringify({ lat: 28.55, lng: 77.25 }),
+      signal: AbortSignal.timeout(10000),
+    });
+    await fetch(`${baseUrl}/api/riders/${riderB.id}/location`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${riderB.token}` },
+      body: JSON.stringify({ lat: 28.56, lng: 77.26 }),
+      signal: AbortSignal.timeout(10000),
+    });
+
+    const idemKey = `dispatch-${randomUUID()}`;
+    const createRes = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${custToken}`,
+        'Idempotency-Key': idemKey,
+      },
+      body: JSON.stringify({
+        restaurant_id: restId,
+        items: [{ sku: 'ITEM-1', quantity: 1 }],
+        delivery_location: { lat: 28.55, lng: 77.25 },
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (createRes.status !== 201) throw new Error(`createOrder failed: ${createRes.status}`);
+    const order = await createRes.json();
+
+    const ts = Math.floor(Date.now() / 1000);
+    const rawWebhook = JSON.stringify({
+      id: `evt_disp_${randomUUID()}`,
+      type: 'payment.succeeded',
+      data: { order_id: order.id, amount: order.total },
+    });
+    const v1 = createHmac('sha256', secret).update(`${ts}.${rawWebhook}`).digest('hex');
+    const payRes = await fetch(`${baseUrl}/api/payments/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Signature': `t=${ts},v1=${v1}` },
+      body: rawWebhook,
+      signal: AbortSignal.timeout(10000),
+    });
+    if (payRes.status !== 200) throw new Error(`webhook failed: ${payRes.status}`);
+
+    await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${restToken}` },
+      body: JSON.stringify({ status: 'ACCEPTED' }),
+      signal: AbortSignal.timeout(10000),
+    });
+
+    const readyStart = performance.now();
+    const readyRes = await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${restToken}` },
+      body: JSON.stringify({ status: 'READY' }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (readyRes.status !== 200) throw new Error(`READY failed: ${readyRes.status}`);
+
+    // Poll Rider A's offers up to 15s
+    let offerA;
+    for (let i = 0; i < 15; i++) {
+      const offersRes = await fetch(`${baseUrl}/api/riders/${riderA.id}/offers`, {
+        headers: { Authorization: `Bearer ${riderA.token}` },
+        signal: AbortSignal.timeout(10000),
+      });
+      const offersJson = await offersRes.json();
+      offerA = offersJson.offers?.find((o) => o.order_id === order.id);
+      if (offerA) break;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (!offerA) throw new Error('Rider A did not receive dispatch offer within 15s');
+    const offerLatencyMs = Math.round(performance.now() - readyStart);
+
+    const acceptRes = await fetch(
+      `${baseUrl}/api/riders/${riderA.id}/offers/${offerA.offer_id}/accept`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${riderA.token}` },
+        signal: AbortSignal.timeout(10000),
+      },
+    );
+    if (acceptRes.status !== 200) throw new Error(`accept failed: ${acceptRes.status}`);
+
+    const pickupRes = await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${riderA.token}` },
+      body: JSON.stringify({ status: 'PICKED_UP' }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (pickupRes.status !== 200) throw new Error(`pickup failed: ${pickupRes.status}`);
+
+    const deliverRes = await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${riderA.token}` },
+      body: JSON.stringify({ status: 'DELIVERED' }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (deliverRes.status !== 200) throw new Error(`deliver failed: ${deliverRes.status}`);
+
+    console.log(
+      `PASS Production Async Dispatch E2E (offer latency: ${offerLatencyMs}ms, DELIVERED)`,
+    );
   }
 }
 

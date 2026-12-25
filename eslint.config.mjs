@@ -28,6 +28,7 @@ export default tseslint.config(
         AbortSignal: 'readonly',
         performance: 'readonly',
         Buffer: 'readonly',
+        setTimeout: 'readonly',
       },
     },
   },
