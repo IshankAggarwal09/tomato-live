@@ -213,9 +213,12 @@ export async function processSingleDispatchJob(
         const nextGen = job.generation + 1;
         await client.query(
           `UPDATE dispatch_jobs
-           SET run_at = $2, round = round + 1, generation = $3, updated_at = statement_timestamp()
+           SET run_at = (SELECT expires_at FROM rider_offers WHERE id = $2),
+               round = round + 1,
+               generation = $3,
+               updated_at = statement_timestamp()
            WHERE id = $1`,
-          [job.id, offer.expires_at, nextGen],
+          [job.id, offer.id, nextGen],
         );
 
         return {

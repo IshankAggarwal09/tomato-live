@@ -2,15 +2,18 @@ import { env } from '../../config/env.js';
 import { getPool } from '../../db/pool.js';
 import {
   createDefaultQueuePublisher,
+  type DispatchQueuePublisher,
   dispatchMessageSchema,
   publishDispatchMessageSafely,
 } from './dispatch.queue.js';
 import { processSingleDispatchJob } from './dispatch.service.js';
 
-export async function handleDispatchQueueMessage(rawMessage: unknown): Promise<void> {
+export async function handleDispatchQueueMessage(
+  rawMessage: unknown,
+  publisher: DispatchQueuePublisher = createDefaultQueuePublisher(),
+): Promise<void> {
   const msg = dispatchMessageSchema.parse(rawMessage);
   const pool = getPool(env);
-  const publisher = createDefaultQueuePublisher();
 
   const outcome = await processSingleDispatchJob(
     pool,
@@ -22,17 +25,30 @@ export async function handleDispatchQueueMessage(rawMessage: unknown): Promise<v
     msg.generation,
   );
 
+  if (outcome.outcome === 'LOCK_CONTENTION') {
+    throw new Error(`Dispatch job ${msg.job_id} experienced lock contention; retrying`);
+  }
+
   if (outcome.outcome === 'OFFER_CREATED' || outcome.outcome === 'NO_RIDERS_AVAILABLE') {
-    await publishDispatchMessageSafely(
+    const published = await publishDispatchMessageSafely(
       publisher,
       { job_id: msg.job_id, generation: outcome.nextGeneration },
       { delaySeconds: outcome.delaySeconds },
     );
+    if (!published) {
+      throw new Error(`Failed to publish next dispatch generation for job ${msg.job_id}`);
+    }
   } else if (outcome.outcome === 'FUTURE_JOB') {
-    await publishDispatchMessageSafely(
+    const published = await publishDispatchMessageSafely(
       publisher,
       { job_id: msg.job_id, generation: outcome.generation },
-      { delaySeconds: outcome.delaySeconds },
+      {
+        delaySeconds: outcome.delaySeconds,
+        idempotencyKey: `${msg.job_id}:g${outcome.generation}:r${Date.now()}`,
+      },
     );
+    if (!published) {
+      throw new Error(`Failed to republish future dispatch job ${msg.job_id}`);
+    }
   }
 }

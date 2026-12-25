@@ -127,8 +127,8 @@ export async function acceptRiderOffer(
 
     if (offer.is_expired) {
       await client.query(
-        `UPDATE rider_offers SET status = 'EXPIRED', released_at = $2 WHERE id = $1`,
-        [offer.id, offer.now_ts],
+        `UPDATE rider_offers SET status = 'EXPIRED', released_at = clock_timestamp() WHERE id = $1`,
+        [offer.id],
       );
       return {
         ok: false,
@@ -138,20 +138,20 @@ export async function acceptRiderOffer(
     }
 
     await client.query(
-      `UPDATE rider_offers SET status = 'ACCEPTED', accepted_at = $2 WHERE id = $1`,
-      [offer.id, offer.now_ts],
+      `UPDATE rider_offers SET status = 'ACCEPTED', accepted_at = clock_timestamp() WHERE id = $1`,
+      [offer.id],
     );
 
     await client.query(
       `UPDATE dispatch_jobs
-       SET status = 'COMPLETED', updated_at = $2
+       SET status = 'COMPLETED', updated_at = statement_timestamp()
        WHERE order_id = $1 AND status IN ('PENDING', 'RUNNING')`,
-      [order.id, offer.now_ts],
+      [order.id],
     );
 
     const updatedOrder = await client.query<{ version: number }>(
-      `UPDATE orders SET version = version + 1, updated_at = $2 WHERE id = $1 RETURNING version`,
-      [order.id, offer.now_ts],
+      `UPDATE orders SET version = version + 1, updated_at = statement_timestamp() WHERE id = $1 RETURNING version`,
+      [order.id],
     );
 
     await appendOrderEvent(client, {
