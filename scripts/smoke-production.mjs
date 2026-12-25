@@ -15,6 +15,7 @@ const KNOWN_FLAGS = new Set([
   '--with-dispatch',
   '--with-expiry',
   '--with-tracking',
+  '--with-support',
 ]);
 for (const arg of process.argv.slice(2)) {
   if (!KNOWN_FLAGS.has(arg)) {
@@ -32,6 +33,7 @@ const withOrder = process.argv.includes('--with-order');
 const withDispatch = process.argv.includes('--with-dispatch');
 const withExpiry = process.argv.includes('--with-expiry');
 const withTracking = process.argv.includes('--with-tracking');
+const withSupport = process.argv.includes('--with-support');
 
 async function checkEndpoint(path, expectedStatus, expectedContentType, checkBody) {
   const start = performance.now();
@@ -956,6 +958,236 @@ async function main() {
       stream2.ac.abort();
       await Promise.allSettled([stream2.readLoop]);
     }
+  }
+
+  if (withSupport) {
+    const secret = process.env.PAYMENT_WEBHOOK_SECRET;
+    if (!secret) throw new Error('PAYMENT_WEBHOOK_SECRET must be set for --with-support');
+
+    const runId = createRunId();
+    const center = generateIsolatedTestArea(3);
+    const pos = computeTestPositions(center);
+    const deliveryLoc = {
+      lat: Number((center.lat + 0.02).toFixed(6)),
+      lng: Number((center.lng + 0.02).toFixed(6)),
+    };
+
+    const { body: evalData } = await requestJson(
+      `${baseUrl}/api/eval/actors`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          riders: 1,
+          restaurants: 1,
+          customers: 2,
+          near: center,
+          rider_capacity: 2,
+        }),
+      },
+      'evalActors(support)',
+      200,
+      15000,
+    );
+    const rider = evalData.riders[0];
+    const restId = evalData.restaurants[0].id;
+    const restToken = evalData.restaurants[0].token;
+    const cust1Token = evalData.customers[0].token;
+    const cust2Token = evalData.customers[1].token;
+
+    await requestJson(
+      `${baseUrl}/api/riders/${rider.id}/location`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
+        body: JSON.stringify(pos.riderA),
+      },
+      'pingRiderInitial(support)',
+      200,
+    );
+
+    const { body: order } = await requestJson(
+      `${baseUrl}/api/orders`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cust1Token}`,
+          'Idempotency-Key': `supp-${runId}-${randomUUID()}`,
+        },
+        body: JSON.stringify({
+          restaurant_id: restId,
+          items: [{ sku: 'ITEM-1', quantity: 1 }],
+          delivery_location: deliveryLoc,
+        }),
+      },
+      'createOrder(support)',
+      201,
+    );
+
+    const supportRows = [];
+    const askAndRecord = async (question, expectedStatus) => {
+      const { body, elapsedMs } = await requestJson(
+        `${baseUrl}/api/support/ask`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cust1Token}` },
+          body: JSON.stringify({ order_id: order.id, question }),
+        },
+        `askSupport(${question})`,
+        200,
+        15000,
+      );
+      if (body.status !== expectedStatus) {
+        throw new Error(`Expected status ${expectedStatus}, got ${body.status}`);
+      }
+      supportRows.push({
+        question,
+        actualStatus: expectedStatus,
+        returnedStatus: body.status,
+        mode: body.mode,
+        tools: body.tools_used,
+        eta: body.eta_seconds,
+        delay: body.delay_reason,
+        latencyMs: elapsedMs,
+        result: 'PASS',
+      });
+      return body;
+    };
+
+    // 1. Unpaid order -> PAYMENT_PENDING
+    const unpaidRes = await askAndRecord('Why is my order late?', 'PLACED');
+    if (unpaidRes.delay_reason !== 'PAYMENT_PENDING' || unpaidRes.eta_seconds !== null) {
+      throw new Error(`Unexpected unpaid support response: ${JSON.stringify(unpaidRes)}`);
+    }
+
+    // 2. Pay, ACCEPTED, READY, dispatch, accept, PICKED_UP + location
+    const ts = Math.floor(Date.now() / 1000);
+    const rawWebhook = JSON.stringify({
+      id: `evt_supp_${runId}_${randomUUID()}`,
+      type: 'payment.succeeded',
+      data: { order_id: order.id, amount: order.total },
+    });
+    const v1 = createHmac('sha256', secret).update(`${ts}.${rawWebhook}`).digest('hex');
+    await requestJson(
+      `${baseUrl}/api/payments/webhook`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Signature': `t=${ts},v1=${v1}` },
+        body: rawWebhook,
+      },
+      'paymentWebhook(support)',
+      200,
+    );
+    await requestJson(
+      `${baseUrl}/api/orders/${order.id}/status`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${restToken}` },
+        body: JSON.stringify({ status: 'ACCEPTED' }),
+      },
+      'acceptOrder(support)',
+      200,
+    );
+    await requestJson(
+      `${baseUrl}/api/orders/${order.id}/status`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${restToken}` },
+        body: JSON.stringify({ status: 'READY' }),
+      },
+      'readyOrder(support)',
+      200,
+    );
+
+    let offer;
+    const dl = performance.now() + 15000;
+    while (performance.now() < dl) {
+      const { body: oJson } = await requestJson(
+        `${baseUrl}/api/riders/${rider.id}/offers`,
+        { headers: { Authorization: `Bearer ${rider.token}` } },
+        'pollOffers(support)',
+        200,
+      );
+      offer = oJson.offers?.find((o) => o.order_id === order.id);
+      if (offer) break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    if (!offer) throw new Error('Rider did not receive offer for support smoke');
+
+    await requestJson(
+      `${baseUrl}/api/riders/${rider.id}/offers/${offer.offer_id}/accept`,
+      { method: 'POST', headers: { Authorization: `Bearer ${rider.token}` } },
+      'acceptOffer(support)',
+      200,
+    );
+    await requestJson(
+      `${baseUrl}/api/orders/${order.id}/status`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
+        body: JSON.stringify({ status: 'PICKED_UP' }),
+      },
+      'pickupOrder(support)',
+      200,
+    );
+    await requestJson(
+      `${baseUrl}/api/riders/${rider.id}/location`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
+        body: JSON.stringify({ lat: center.lat + 0.01, lng: center.lng + 0.01 }),
+      },
+      'pingRiderPickedUp(support)',
+      200,
+    );
+
+    const pickedUpWhere = await askAndRecord('Where is my order?', 'PICKED_UP');
+    if (typeof pickedUpWhere.eta_seconds !== 'number' || pickedUpWhere.eta_seconds <= 0) {
+      throw new Error(`Expected positive ETA for PICKED_UP, got ${pickedUpWhere.eta_seconds}`);
+    }
+    await askAndRecord('Why is my order late?', 'PICKED_UP');
+
+    // 3. Deliver
+    await requestJson(
+      `${baseUrl}/api/orders/${order.id}/status`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
+        body: JSON.stringify({ status: 'DELIVERED' }),
+      },
+      'deliverOrder(support)',
+      200,
+    );
+    const deliveredRes = await askAndRecord('Where is my order?', 'DELIVERED');
+    if (deliveredRes.eta_seconds !== 0) {
+      throw new Error(`Expected ETA 0 for DELIVERED, got ${deliveredRes.eta_seconds}`);
+    }
+
+    // 4. Cross-customer 403 & unauthenticated 401
+    await requestJson(
+      `${baseUrl}/api/support/ask`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cust2Token}` },
+        body: JSON.stringify({ order_id: order.id, question: 'Where is my order?' }),
+      },
+      'crossCustomer(support)',
+      403,
+    );
+    await requestJson(
+      `${baseUrl}/api/support/ask`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ order_id: order.id, question: 'Where is my order?' }),
+      },
+      'unauthenticated(support)',
+      401,
+    );
+
+    console.log('SUPPORT_SMOKE_TABLE:', JSON.stringify(supportRows));
+    console.log(`PASS Production M7 AI Support E2E (runId: ${runId}, orderId: ${order.id})`);
   }
 }
 

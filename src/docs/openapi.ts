@@ -566,5 +566,94 @@ export const openApiSpec = {
         },
       },
     },
+    '/api/support/ask': {
+      post: {
+        tags: ['Support'],
+        operationId: 'askSupport',
+        summary: 'Ask grounded AI support about an order',
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['order_id', 'question'],
+                properties: {
+                  order_id: { type: 'string', format: 'uuid' },
+                  question: { type: 'string', minLength: 1, maxLength: 500 },
+                },
+              },
+              example: {
+                order_id: '00000000-0000-4000-8000-000000000001',
+                question: 'Where is my order?',
+              },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Grounded support response',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: [
+                    'order_id',
+                    'answer',
+                    'status',
+                    'eta_seconds',
+                    'delay_reason',
+                    'tools_used',
+                    'mode',
+                  ],
+                  properties: {
+                    order_id: { type: 'string', format: 'uuid' },
+                    answer: { type: 'string' },
+                    status: {
+                      type: 'string',
+                      enum: ['PLACED', 'ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED', 'CANCELLED'],
+                    },
+                    eta_seconds: { type: 'integer', nullable: true },
+                    delay_reason: {
+                      type: 'string',
+                      enum: [
+                        'PAYMENT_PENDING',
+                        'RESTAURANT_ACCEPTANCE_DELAY',
+                        'RESTAURANT_PREPARATION_DELAY',
+                        'RIDER_ASSIGNMENT_DELAY',
+                        'OFFER_EXPIRED',
+                        'RIDER_OFFLINE',
+                        'PICKUP_DELAY',
+                        'NO_DELAY',
+                        'UNKNOWN',
+                      ],
+                    },
+                    tools_used: {
+                      type: 'array',
+                      items: {
+                        type: 'string',
+                        enum: [
+                          'get_order_status',
+                          'get_rider_tracking',
+                          'get_order_timeline',
+                          'classify_delay_reason',
+                        ],
+                      },
+                    },
+                    mode: { type: 'string', enum: ['ai', 'fallback'] },
+                    evidence: { type: 'object', additionalProperties: true },
+                  },
+                },
+              },
+            },
+          },
+          '401': { description: 'Unauthorized' },
+          '403': { description: 'Forbidden' },
+          '404': { description: 'Order not found' },
+          '422': { description: 'Validation error' },
+        },
+      },
+    },
   },
 } as const;
