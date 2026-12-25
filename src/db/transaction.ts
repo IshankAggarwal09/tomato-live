@@ -1,4 +1,4 @@
-import type { Pool, PoolClient } from 'pg';
+import type { DatabaseError, Pool, PoolClient } from 'pg';
 import { logger } from '../lib/logger.js';
 
 export async function withTransaction<T>(
@@ -26,4 +26,23 @@ export async function withTransaction<T>(
   } finally {
     client.release(discardClient);
   }
+}
+
+export async function withDeadlockRetry<T>(
+  pool: Pool,
+  fn: (client: PoolClient) => Promise<T>,
+  maxAttempts = 3,
+): Promise<T> {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await withTransaction(pool, fn);
+    } catch (err) {
+      const code = (err as DatabaseError)?.code;
+      if ((code === '40P01' || code === '40001') && attempt < maxAttempts) {
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error('Exhausted deadlock retries');
 }

@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import { withTransaction } from '../../db/transaction.js';
+import { withDeadlockRetry } from '../../db/transaction.js';
 import { ConflictError, NotFoundError } from '../../lib/errors.js';
 import { appendOrderEvent } from '../orders/orders.repository.js';
 
@@ -37,27 +37,61 @@ export async function listPendingRiderOffers(
 type AcceptTxResult =
   { ok: true; data: AcceptOfferResponse } | { ok: false; code: string; message: string };
 
+/**
+ * Accepts a pending rider offer using canonical lock ordering:
+ * 1. dispatch_jobs -> 2. orders -> 3. rider_offers
+ */
 export async function acceptRiderOffer(
   pool: Pool,
   riderId: string,
   offerId: string,
 ): Promise<AcceptOfferResponse> {
-  const result = await withTransaction<AcceptTxResult>(pool, async (client) => {
+  // Preliminary non-locking lookup to discover order_id for canonical lock ordering.
+  const prelim = await pool.query<{ order_id: string }>(
+    `SELECT order_id FROM rider_offers WHERE id = $1 AND rider_id = $2`,
+    [offerId, riderId],
+  );
+  const prelimOrderId = prelim.rows[0]?.order_id;
+  if (!prelimOrderId) {
+    throw new NotFoundError('Offer not found.');
+  }
+
+  const result = await withDeadlockRetry<AcceptTxResult>(pool, async (client) => {
+    // 1. Lock dispatch_jobs
+    await client.query(
+      `SELECT id FROM dispatch_jobs WHERE order_id = $1 AND status IN ('PENDING', 'RUNNING') FOR UPDATE`,
+      [prelimOrderId],
+    );
+
+    // 2. Lock orders
+    const orderRes = await client.query<{
+      id: string;
+      status: string;
+      payment_status: string;
+      version: number;
+    }>(`SELECT id, status, payment_status, version FROM orders WHERE id = $1 FOR UPDATE`, [
+      prelimOrderId,
+    ]);
+    const order = orderRes.rows[0];
+
+    // 3. Lock rider_offers
     const offerRes = await client.query<{
       id: string;
       order_id: string;
       rider_id: string;
-      slot_id: string;
       status: string;
-      expires_at: Date;
+      now_ts: Date;
+      is_expired: boolean;
     }>(
-      `SELECT id, order_id, rider_id, slot_id, status, expires_at
+      `SELECT
+         id, order_id, rider_id, status,
+         clock_timestamp() AS now_ts,
+         (clock_timestamp() >= expires_at) AS is_expired
        FROM rider_offers
        WHERE id = $1 AND rider_id = $2
        FOR UPDATE`,
       [offerId, riderId],
     );
-
     const offer = offerRes.rows[0];
     if (!offer) {
       throw new NotFoundError('Offer not found.');
@@ -75,19 +109,6 @@ export async function acceptRiderOffer(
       };
     }
 
-    const orderRes = await client.query<{
-      id: string;
-      status: string;
-      payment_status: string;
-      version: number;
-    }>(
-      `SELECT id, status, payment_status, version
-       FROM orders
-       WHERE id = $1
-       FOR UPDATE`,
-      [offer.order_id],
-    );
-    const order = orderRes.rows[0];
     if (!order || order.status !== 'READY' || order.payment_status !== 'SUCCEEDED') {
       return {
         ok: false,
@@ -104,15 +125,10 @@ export async function acceptRiderOffer(
       };
     }
 
-    const clockRes = await client.query<{ now_ts: Date }>(`SELECT clock_timestamp() AS now_ts`);
-    const nowTs = clockRes.rows[0]!.now_ts;
-
-    if (nowTs >= offer.expires_at) {
+    if (offer.is_expired) {
       await client.query(
-        `UPDATE rider_offers
-         SET status = 'EXPIRED', released_at = $2
-         WHERE id = $1`,
-        [offer.id, nowTs],
+        `UPDATE rider_offers SET status = 'EXPIRED', released_at = $2 WHERE id = $1`,
+        [offer.id, offer.now_ts],
       );
       return {
         ok: false,
@@ -122,25 +138,20 @@ export async function acceptRiderOffer(
     }
 
     await client.query(
-      `UPDATE rider_offers
-       SET status = 'ACCEPTED', accepted_at = $2
-       WHERE id = $1`,
-      [offer.id, nowTs],
+      `UPDATE rider_offers SET status = 'ACCEPTED', accepted_at = $2 WHERE id = $1`,
+      [offer.id, offer.now_ts],
     );
 
     await client.query(
       `UPDATE dispatch_jobs
        SET status = 'COMPLETED', updated_at = $2
        WHERE order_id = $1 AND status IN ('PENDING', 'RUNNING')`,
-      [order.id, nowTs],
+      [order.id, offer.now_ts],
     );
 
     const updatedOrder = await client.query<{ version: number }>(
-      `UPDATE orders
-       SET version = version + 1, updated_at = $2
-       WHERE id = $1
-       RETURNING version`,
-      [order.id, nowTs],
+      `UPDATE orders SET version = version + 1, updated_at = $2 WHERE id = $1 RETURNING version`,
+      [order.id, offer.now_ts],
     );
 
     await appendOrderEvent(client, {
