@@ -4,6 +4,11 @@ import { z } from 'zod';
 import type { Env } from '../../config/env.js';
 import { ForbiddenError, NotFoundError } from '../../lib/errors.js';
 import { authenticate, requireRoles } from '../auth/auth.middleware.js';
+import {
+  createSseWriter,
+  reconstructHistoricalStatus,
+  type HistoricalOrderEvent,
+} from './sseWriter.js';
 import { calculateEta } from './eta.service.js';
 import {
   fetchOrderEventsSinceVersion,
@@ -69,27 +74,13 @@ function buildTrackingPayload(row: TrackingSnapshotRow, config: Env): TrackingEv
   };
 }
 
-function writeSseEvent(res: Response, id: string, event: string, data: unknown): boolean {
-  if (res.writableEnded || res.destroyed) return false;
-  return res.write(`id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
 function buildHistoricalEventPayload(
   orderId: string,
-  ev: {
-    event_type: string;
-    order_version: number;
-    payload: Record<string, unknown> | null;
-    created_at: Date;
-  },
+  ev: HistoricalOrderEvent,
+  lastKnownStatus: string,
 ): TrackingEventPayload {
   const p = ev.payload ?? {};
-  const status =
-    typeof p.to_status === 'string'
-      ? p.to_status
-      : typeof p.status === 'string'
-        ? p.status
-        : ev.event_type.replace(/^ORDER_/, '');
+  const status = reconstructHistoricalStatus(ev, lastKnownStatus);
   const riderId = typeof p.rider_id === 'string' ? p.rider_id : null;
   return {
     order_id: orderId,
@@ -134,27 +125,36 @@ export function createTrackingRouter(config: Env, pool: Pool): Router {
         res.flushHeaders();
         res.write('retry: 3000\n\n');
 
-        let closed = false;
         let polling = false;
-        let backpressured = false;
         let lastVersion = initial.version;
+        let lastStatus: string = initial.status;
         let lastRiderId = initial.assigned_rider_id;
         let lastRevision = initial.location_revision ?? 0;
         let lastOnline = initial.rider_online;
 
+        const timers: {
+          poll?: ReturnType<typeof setInterval>;
+          heartbeat?: ReturnType<typeof setInterval>;
+          maxLifetime?: ReturnType<typeof setTimeout>;
+          jwtExpiry?: ReturnType<typeof setTimeout>;
+        } = {};
+
+        const writer = createSseWriter(res, () => {
+          if (timers.poll) clearInterval(timers.poll);
+          if (timers.heartbeat) clearInterval(timers.heartbeat);
+          if (timers.maxLifetime) clearTimeout(timers.maxLifetime);
+          if (timers.jwtExpiry) clearTimeout(timers.jwtExpiry);
+        });
+
+        const cleanup = () => {
+          writer.close();
+        };
+
+        req.on('aborted', cleanup);
+        res.on('close', cleanup);
+
         const initialPayload = buildTrackingPayload(initial, config);
         let lastEtaSeconds = initialPayload.eta_seconds;
-
-        const safeWrite = (id: string, event: string, data: unknown): void => {
-          if (closed || backpressured) return;
-          const ok = writeSseEvent(res, id, event, data);
-          if (!ok && !closed && !res.writableEnded && !res.destroyed) {
-            backpressured = true;
-            res.once('drain', () => {
-              backpressured = false;
-            });
-          }
-        };
 
         const lastEventId = req.header('last-event-id');
         if (lastEventId) {
@@ -171,7 +171,10 @@ export function createTrackingRouter(config: Env, pool: Pool): Router {
               sinceVersion,
               initial.version,
             );
+            let replayStatus = 'PLACED';
             for (const ev of missed) {
+              if (ev.event_type === 'PAYMENT_SUCCEEDED') continue;
+              replayStatus = reconstructHistoricalStatus(ev, replayStatus);
               const evName =
                 ev.event_type === 'RIDER_ASSIGNED'
                   ? 'rider_assigned'
@@ -189,45 +192,46 @@ export function createTrackingRouter(config: Env, pool: Pool): Router {
               if (evName === 'rider_assigned' && initial.assigned_rider_id) {
                 lastRiderId = initial.assigned_rider_id;
               }
-              safeWrite(
+              const ok = await writer.writeEvent(
                 `v${ev.order_version}:r0:${evName}`,
                 evName,
-                buildHistoricalEventPayload(orderId, ev),
+                buildHistoricalEventPayload(orderId, ev, replayStatus),
               );
+              if (!ok) return;
             }
           }
         }
 
-        safeWrite(`v${lastVersion}:r${lastRevision}:snapshot`, 'snapshot', initialPayload);
+        if (
+          !(await writer.writeEvent(
+            `v${lastVersion}:r${lastRevision}:snapshot`,
+            'snapshot',
+            initialPayload,
+          ))
+        ) {
+          return;
+        }
 
         if (initial.status === 'DELIVERED') {
-          safeWrite(`v${lastVersion}:r${lastRevision}:delivered`, 'delivered', initialPayload);
-          res.end();
+          await writer.writeEvent(
+            `v${lastVersion}:r${lastRevision}:delivered`,
+            'delivered',
+            initialPayload,
+          );
+          cleanup();
           return;
         }
         if (initial.status === 'CANCELLED') {
-          safeWrite(`v${lastVersion}:r${lastRevision}:cancelled`, 'cancelled', initialPayload);
-          res.end();
+          await writer.writeEvent(
+            `v${lastVersion}:r${lastRevision}:cancelled`,
+            'cancelled',
+            initialPayload,
+          );
+          cleanup();
           return;
         }
 
-        const cleanup = () => {
-          if (closed) return;
-          closed = true;
-          clearInterval(pollTimer);
-          clearInterval(heartbeatTimer);
-          clearTimeout(maxLifetimeTimer);
-          if (jwtExpiryTimer) clearTimeout(jwtExpiryTimer);
-          if (!res.writableEnded && !res.destroyed) {
-            res.end();
-          }
-        };
-
-        req.on('aborted', cleanup);
-        res.on('close', cleanup);
-
         const rawAuth = req.header('authorization');
-        let jwtExpiryTimer: ReturnType<typeof setTimeout> | undefined;
         if (rawAuth?.startsWith('Bearer ')) {
           try {
             const parts = rawAuth.slice(7).split('.');
@@ -241,7 +245,7 @@ export function createTrackingRouter(config: Env, pool: Pool): Router {
                   cleanup();
                   return;
                 }
-                jwtExpiryTimer = setTimeout(cleanup, Math.min(msUntilExpiry, 2_147_483_647));
+                timers.jwtExpiry = setTimeout(cleanup, Math.min(msUntilExpiry, 2_147_483_647));
               }
             }
           } catch {
@@ -249,73 +253,139 @@ export function createTrackingRouter(config: Env, pool: Pool): Router {
           }
         }
 
-        const heartbeatTimer = setInterval(() => {
-          if (!closed && !backpressured && !res.writableEnded && !res.destroyed) {
-            res.write(': heartbeat\n\n');
-          }
+        timers.heartbeat = setInterval(() => {
+          writer.writeComment('heartbeat');
         }, 15_000);
 
-        const maxLifetimeTimer = setTimeout(cleanup, config.TRACKING_MAX_STREAM_MS);
+        timers.maxLifetime = setTimeout(cleanup, config.TRACKING_MAX_STREAM_MS);
 
-        const pollTimer = setInterval(() => {
-          if (closed || polling || backpressured) return;
+        timers.poll = setInterval(() => {
+          if (writer.isClosed() || polling || writer.isBackpressured()) return;
           polling = true;
           void fetchTrackingSnapshot(pool, orderId)
             .then(async (row) => {
-              if (closed || !row) return;
+              if (writer.isClosed() || !row) return;
               const payload = buildTrackingPayload(row, config);
               const rev = row.location_revision ?? 0;
 
-              if (row.assigned_rider_id && row.assigned_rider_id !== lastRiderId) {
-                lastRiderId = row.assigned_rider_id;
-                safeWrite(`v${row.version}:r${rev}:rider_assigned`, 'rider_assigned', payload);
-              }
-
-              if (row.version > lastVersion + 1) {
-                const missed = await fetchOrderEventsSinceVersion(
+              if (row.version > lastVersion) {
+                const events = await fetchOrderEventsSinceVersion(
                   pool,
                   orderId,
                   lastVersion,
-                  row.version - 1,
+                  row.version,
                 );
-                for (const ev of missed) {
-                  const evName =
-                    ev.event_type === 'RIDER_ASSIGNED' ? 'rider_assigned' : 'order_status';
-                  safeWrite(
-                    `v${ev.order_version}:r0:${evName}`,
-                    evName,
-                    buildHistoricalEventPayload(orderId, ev),
+                for (const ev of events) {
+                  if (writer.isClosed()) return;
+                  if (ev.event_type === 'PAYMENT_SUCCEEDED') {
+                    lastVersion = ev.order_version;
+                    continue;
+                  }
+
+                  const isLatest = ev.order_version === row.version;
+                  lastStatus = reconstructHistoricalStatus(ev, lastStatus);
+
+                  if (ev.event_type === 'RIDER_ASSIGNED') {
+                    const evRiderId =
+                      typeof ev.payload?.rider_id === 'string'
+                        ? ev.payload.rider_id
+                        : row.assigned_rider_id;
+                    if (evRiderId && evRiderId !== lastRiderId) {
+                      lastRiderId = evRiderId;
+                      const ok = await writer.writeEvent(
+                        `v${ev.order_version}:r${isLatest ? rev : 0}:rider_assigned`,
+                        'rider_assigned',
+                        isLatest ? payload : buildHistoricalEventPayload(orderId, ev, lastStatus),
+                      );
+                      if (!ok) return;
+                    }
+                    lastVersion = ev.order_version;
+                    continue;
+                  }
+
+                  if (
+                    ev.event_type === 'ORDER_DELIVERED' ||
+                    (isLatest && row.status === 'DELIVERED')
+                  ) {
+                    const ok = await writer.writeEvent(
+                      `v${ev.order_version}:r${rev}:delivered`,
+                      'delivered',
+                      payload,
+                    );
+                    lastVersion = ev.order_version;
+                    if (ok) cleanup();
+                    return;
+                  }
+
+                  if (
+                    ev.event_type === 'ORDER_CANCELLED' ||
+                    (isLatest && row.status === 'CANCELLED')
+                  ) {
+                    const ok = await writer.writeEvent(
+                      `v${ev.order_version}:r${rev}:cancelled`,
+                      'cancelled',
+                      payload,
+                    );
+                    lastVersion = ev.order_version;
+                    if (ok) cleanup();
+                    return;
+                  }
+
+                  const ok = await writer.writeEvent(
+                    `v${ev.order_version}:r${isLatest ? rev : 0}:order_status`,
+                    'order_status',
+                    isLatest ? payload : buildHistoricalEventPayload(orderId, ev, lastStatus),
                   );
+                  if (!ok) return;
+                  lastVersion = ev.order_version;
                 }
               }
 
-              if (row.version !== lastVersion) {
-                lastVersion = row.version;
-                if (row.status === 'DELIVERED') {
-                  safeWrite(`v${row.version}:r${rev}:delivered`, 'delivered', payload);
-                  cleanup();
+              if (row.assigned_rider_id && row.assigned_rider_id !== lastRiderId) {
+                lastRiderId = row.assigned_rider_id;
+                if (
+                  !(await writer.writeEvent(
+                    `v${row.version}:r${rev}:rider_assigned`,
+                    'rider_assigned',
+                    payload,
+                  ))
+                ) {
                   return;
                 }
-                if (row.status === 'CANCELLED') {
-                  safeWrite(`v${row.version}:r${rev}:cancelled`, 'cancelled', payload);
-                  cleanup();
-                  return;
-                }
-                safeWrite(`v${row.version}:r${rev}:order_status`, 'order_status', payload);
               }
 
               if (row.assigned_rider_id && !row.rider_online && lastOnline) {
                 lastOnline = false;
-                safeWrite(`v${row.version}:r${rev}:rider_offline`, 'rider_offline', payload);
+                if (
+                  !(await writer.writeEvent(
+                    `v${row.version}:r${rev}:rider_offline`,
+                    'rider_offline',
+                    payload,
+                  ))
+                ) {
+                  return;
+                }
               } else if (row.assigned_rider_id && row.rider_online && rev !== lastRevision) {
                 lastOnline = true;
                 lastRevision = rev;
-                safeWrite(`v${row.version}:r${rev}:rider_location`, 'rider_location', payload);
+                if (
+                  !(await writer.writeEvent(
+                    `v${row.version}:r${rev}:rider_location`,
+                    'rider_location',
+                    payload,
+                  ))
+                ) {
+                  return;
+                }
               }
 
               if (payload.eta_seconds !== lastEtaSeconds) {
                 lastEtaSeconds = payload.eta_seconds;
-                safeWrite(`v${row.version}:r${rev}:eta_updated`, 'eta_updated', payload);
+                await writer.writeEvent(
+                  `v${row.version}:r${rev}:eta_updated`,
+                  'eta_updated',
+                  payload,
+                );
               }
             })
             .catch(() => {
