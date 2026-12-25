@@ -49,6 +49,8 @@ describe('Phase 1 Foundation Endpoints', () => {
     expect(res.body.paths['/api/orders/{id}/status'].post.requestBody).toBeDefined();
     expect(res.body.paths['/api/payments/webhook'].post.requestBody).toBeDefined();
     expect(res.body.paths['/api/riders/{id}/location'].post.requestBody).toBeDefined();
+    expect(res.body.paths['/api/riders/{id}/offers'].get).toBeDefined();
+    expect(res.body.paths['/api/riders/{id}/offers/{offerId}/accept'].post).toBeDefined();
     expect(res.body.components.schemas.StandardError).toBeDefined();
     expect(res.body.components.schemas.Order).toBeDefined();
     expect(res.body.components.schemas.RiderLocationResponse).toBeDefined();

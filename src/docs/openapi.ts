@@ -446,21 +446,97 @@ export const openApiSpec = {
           required: true,
           content: {
             'application/json': {
-              schema: {
-                type: 'object',
-                required: ['lat', 'lng'],
-                properties: {
-                  lat: { type: 'number', minimum: -90, maximum: 90, example: 28.6139 },
-                  lng: { type: 'number', minimum: -180, maximum: 180, example: 77.209 },
-                },
-              },
+              schema: { $ref: '#/components/schemas/RiderLocation' },
             },
           },
         },
         responses: {
-          '200': { description: 'Location updated' },
+          '200': {
+            description: 'Location updated',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/RiderLocationResponse' },
+              },
+            },
+          },
           '401': { description: 'Unauthorized' },
           '403': { description: 'Forbidden' },
+        },
+      },
+    },
+    '/api/riders/{id}/offers': {
+      get: {
+        tags: ['Riders'],
+        operationId: 'listRiderOffers',
+        summary: 'List pending non-expired offers for the authenticated rider',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+        ],
+        responses: {
+          '200': {
+            description: 'Pending rider offers',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['offers'],
+                  properties: {
+                    offers: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        required: ['offer_id', 'order_id'],
+                        properties: {
+                          offer_id: { type: 'string', format: 'uuid' },
+                          order_id: { type: 'string', format: 'uuid' },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          '401': { description: 'Unauthorized' },
+          '403': { description: 'Forbidden' },
+        },
+      },
+    },
+    '/api/riders/{id}/offers/{offerId}/accept': {
+      post: {
+        tags: ['Riders'],
+        operationId: 'acceptRiderOffer',
+        summary: 'Accept a pending rider offer (RIDER JWT)',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+          {
+            name: 'offerId',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', format: 'uuid' },
+          },
+        ],
+        responses: {
+          '200': {
+            description: 'Offer accepted',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['offer_id', 'order_id', 'rider_id', 'status'],
+                  properties: {
+                    offer_id: { type: 'string', format: 'uuid' },
+                    order_id: { type: 'string', format: 'uuid' },
+                    rider_id: { type: 'string', format: 'uuid' },
+                    status: { type: 'string', enum: ['ACCEPTED'] },
+                  },
+                },
+              },
+            },
+          },
+          '409': { description: 'Offer expired or not pending' },
         },
       },
     },
