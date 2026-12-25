@@ -619,139 +619,343 @@ async function main() {
     const secret = process.env.PAYMENT_WEBHOOK_SECRET;
     if (!secret) throw new Error('PAYMENT_WEBHOOK_SECRET must be set for --with-tracking');
 
-    const evalRes = await fetch(`${baseUrl}/api/eval/actors`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        riders: 1,
-        restaurants: 1,
-        customers: 1,
-        near: { lat: 28.42, lng: 77.08 },
-        rider_capacity: 2,
-      }),
-      signal: AbortSignal.timeout(15000),
-    });
-    if (evalRes.status !== 200) throw new Error(`eval failed: ${evalRes.status}`);
-    const { riders, restaurants, customers } = await evalRes.json();
-    const rider = riders[0];
-    const restId = restaurants[0].id;
-    const restToken = restaurants[0].token;
-    const custToken = customers[0].token;
+    const runId = createRunId();
+    const center = generateIsolatedTestArea(2);
+    const pos = computeTestPositions(center);
+    const deliveryLoc = {
+      lat: Number((center.lat + 0.03).toFixed(6)),
+      lng: Number((center.lng + 0.03).toFixed(6)),
+    };
 
-    const createRes = await fetch(`${baseUrl}/api/orders`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${custToken}`,
-        'Idempotency-Key': `track-${randomUUID()}`,
+    const { body: evalData } = await requestJson(
+      `${baseUrl}/api/eval/actors`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          riders: 1,
+          restaurants: 1,
+          customers: 1,
+          near: center,
+          rider_capacity: 2,
+        }),
       },
-      body: JSON.stringify({
-        restaurant_id: restId,
-        items: [{ sku: 'ITEM-1', quantity: 1 }],
-        delivery_location: { lat: 28.43, lng: 77.09 },
-      }),
-      signal: AbortSignal.timeout(10000),
-    });
-    const order = await createRes.json();
+      'evalActors(tracking)',
+      200,
+      15000,
+    );
+    const rider = evalData.riders[0];
+    const restId = evalData.restaurants[0].id;
+    const restToken = evalData.restaurants[0].token;
+    const custToken = evalData.customers[0].token;
+
+    await requestJson(
+      `${baseUrl}/api/riders/${rider.id}/location`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
+        body: JSON.stringify(pos.riderA),
+      },
+      'pingRiderInitial(tracking)',
+      200,
+    );
+
+    const { body: order } = await requestJson(
+      `${baseUrl}/api/orders`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${custToken}`,
+          'Idempotency-Key': `track-${runId}-${randomUUID()}`,
+        },
+        body: JSON.stringify({
+          restaurant_id: restId,
+          items: [{ sku: 'ITEM-1', quantity: 1 }],
+          delivery_location: deliveryLoc,
+        }),
+      },
+      'createOrder(tracking)',
+      201,
+    );
 
     const ts = Math.floor(Date.now() / 1000);
     const rawWebhook = JSON.stringify({
-      id: `evt_trk_${randomUUID()}`,
+      id: `evt_trk_${runId}_${randomUUID()}`,
       type: 'payment.succeeded',
       data: { order_id: order.id, amount: order.total },
     });
     const v1 = createHmac('sha256', secret).update(`${ts}.${rawWebhook}`).digest('hex');
-    await fetch(`${baseUrl}/api/payments/webhook`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Signature': `t=${ts},v1=${v1}` },
-      body: rawWebhook,
-      signal: AbortSignal.timeout(10000),
-    });
+    await requestJson(
+      `${baseUrl}/api/payments/webhook`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Signature': `t=${ts},v1=${v1}` },
+        body: rawWebhook,
+      },
+      'paymentWebhook(tracking)',
+      200,
+    );
 
-    const ac = new AbortController();
-    const sseRes = await fetch(`${baseUrl}/api/orders/${order.id}/track`, {
-      headers: { Authorization: `Bearer ${custToken}` },
-      signal: ac.signal,
-    });
-    if (sseRes.status !== 200) throw new Error(`SSE track failed: ${sseRes.status}`);
-
-    const receivedEvents = [];
-    const reader = sseRes.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = '';
-    const readLoop = (async () => {
-      try {
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buf += decoder.decode(value, { stream: true });
-          const frames = buf.split('\n\n');
-          buf = frames.pop() ?? '';
-          for (const f of frames) {
-            const ev = f.split('\n').find((l) => l.startsWith('event: '));
-            const dt = f.split('\n').find((l) => l.startsWith('data: '));
-            if (ev && dt) {
-              receivedEvents.push({ event: ev.slice(7), data: JSON.parse(dt.slice(6)) });
+    const openSseStream = async (lastEventId) => {
+      const ac = new AbortController();
+      const headers = { Authorization: `Bearer ${custToken}` };
+      if (lastEventId) headers['Last-Event-ID'] = lastEventId;
+      const res = await fetch(`${baseUrl}/api/orders/${order.id}/track`, {
+        headers,
+        signal: ac.signal,
+      });
+      if (res.status !== 200 || !res.body) {
+        throw new Error(`SSE track failed: ${res.status}`);
+      }
+      const events = [];
+      let streamClosedNormally = false;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      const readLoop = (async () => {
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) {
+              streamClosedNormally = true;
+              break;
+            }
+            buf += decoder.decode(value, { stream: true });
+            let sep;
+            while ((sep = buf.indexOf('\n\n')) !== -1) {
+              const rawFrame = buf.slice(0, sep);
+              buf = buf.slice(sep + 2);
+              let id = '';
+              let evName = '';
+              let dataStr = '';
+              for (const line of rawFrame.split('\n')) {
+                if (line.startsWith('id: ')) id = line.slice(4).trim();
+                else if (line.startsWith('event: ')) evName = line.slice(7).trim();
+                else if (line.startsWith('data: ')) dataStr = line.slice(6).trim();
+              }
+              if (evName && dataStr) {
+                events.push({
+                  id,
+                  event: evName,
+                  data: JSON.parse(dataStr),
+                  receivedAt: performance.now(),
+                });
+              }
             }
           }
+        } catch (err) {
+          if (!ac.signal.aborted) throw err;
         }
-      } catch {
-        // aborted
-      }
-    })();
+      })();
+      return {
+        ac,
+        events,
+        readLoop,
+        isClosedNormally: () => streamClosedNormally,
+        waitFor: async (pred, timeoutMs = 15000, msg = 'SSE event timeout') => {
+          const dl = performance.now() + timeoutMs;
+          while (performance.now() < dl) {
+            const found = events.find(pred);
+            if (found) return found;
+            await new Promise((r) => setTimeout(r, 100));
+          }
+          throw new Error(msg);
+        },
+      };
+    };
 
-    await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${restToken}` },
-      body: JSON.stringify({ status: 'ACCEPTED' }),
-    });
-    await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${restToken}` },
-      body: JSON.stringify({ status: 'READY' }),
-    });
+    // Phase 1: Connect, verify snapshot, transition to ACCEPTED & READY, capture READY event ID, disconnect
+    const stream1 = await openSseStream();
+    await stream1.waitFor((e) => e.event === 'snapshot', 10000, 'Initial snapshot timeout');
 
+    await requestJson(
+      `${baseUrl}/api/orders/${order.id}/status`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${restToken}` },
+        body: JSON.stringify({ status: 'ACCEPTED' }),
+      },
+      'acceptOrder(tracking)',
+      200,
+    );
+    await requestJson(
+      `${baseUrl}/api/orders/${order.id}/status`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${restToken}` },
+        body: JSON.stringify({ status: 'READY' }),
+      },
+      'readyOrder(tracking)',
+      200,
+    );
+
+    const readyEv = await stream1.waitFor(
+      (e) => e.event === 'order_status' && e.data.status === 'READY',
+      10000,
+      'READY SSE event timeout',
+    );
+    const readyEventId = readyEv.id;
+    stream1.ac.abort();
+    await Promise.allSettled([stream1.readLoop]);
+
+    // Phase 2: Wait for async dispatch while disconnected, accept offer
     let offer;
-    for (let i = 0; i < 15; i++) {
-      const oRes = await fetch(`${baseUrl}/api/riders/${rider.id}/offers`, {
-        headers: { Authorization: `Bearer ${rider.token}` },
-      });
-      const oJson = await oRes.json();
+    const offerDeadline = performance.now() + 15000;
+    while (performance.now() < offerDeadline) {
+      const { body: oJson } = await requestJson(
+        `${baseUrl}/api/riders/${rider.id}/offers`,
+        { headers: { Authorization: `Bearer ${rider.token}` } },
+        'pollOffers(tracking)',
+        200,
+      );
       offer = oJson.offers?.find((o) => o.order_id === order.id);
       if (offer) break;
-      await new Promise((r) => setTimeout(r, 1000));
+      await new Promise((r) => setTimeout(r, 500));
     }
     if (!offer) throw new Error('Rider did not receive offer for tracking smoke');
 
-    await fetch(`${baseUrl}/api/riders/${rider.id}/offers/${offer.offer_id}/accept`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${rider.token}` },
-    });
-    await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
-      body: JSON.stringify({ status: 'PICKED_UP' }),
-    });
-    await fetch(`${baseUrl}/api/riders/${rider.id}/location`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
-      body: JSON.stringify({ lat: 28.425, lng: 77.085 }),
-    });
-    await new Promise((r) => setTimeout(r, 3000));
-    await fetch(`${baseUrl}/api/orders/${order.id}/status`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
-      body: JSON.stringify({ status: 'DELIVERED' }),
-    });
+    await requestJson(
+      `${baseUrl}/api/riders/${rider.id}/offers/${offer.offer_id}/accept`,
+      { method: 'POST', headers: { Authorization: `Bearer ${rider.token}` } },
+      'acceptOffer(tracking)',
+      200,
+    );
 
-    await Promise.race([readLoop, new Promise((r) => setTimeout(r, 5000))]);
-    ac.abort();
+    // Phase 3: Reconnect with Last-Event-ID and verify replayed rider_assigned
+    const stream2 = await openSseStream(readyEventId);
+    try {
+      const replayedAssign = await stream2.waitFor(
+        (e) => e.event === 'rider_assigned',
+        10000,
+        'Replayed rider_assigned timeout',
+      );
+      if (
+        replayedAssign.data.order_id !== order.id ||
+        replayedAssign.data.rider_id !== rider.id ||
+        replayedAssign.data.status !== 'READY' ||
+        replayedAssign.data.location !== null ||
+        replayedAssign.data.eta_seconds !== null
+      ) {
+        throw new Error(
+          `Invalid replayed rider_assigned payload: ${JSON.stringify(replayedAssign.data)}`,
+        );
+      }
+      const snap2 = await stream2.waitFor(
+        (e) => e.event === 'snapshot',
+        10000,
+        'Reconnect snapshot timeout',
+      );
+      if (snap2.data.rider_id !== rider.id) {
+        throw new Error(`Reconnect snapshot missing rider_id: ${JSON.stringify(snap2.data)}`);
+      }
 
-    const names = receivedEvents.map((e) => e.event);
-    if (!names.includes('snapshot') || !names.includes('delivered')) {
-      throw new Error(`Missing expected SSE events: ${names.join(',')}`);
+      await requestJson(
+        `${baseUrl}/api/orders/${order.id}/status`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
+          body: JSON.stringify({ status: 'PICKED_UP' }),
+        },
+        'pickupOrder(tracking)',
+        200,
+      );
+      await stream2.waitFor(
+        (e) => e.event === 'order_status' && e.data.status === 'PICKED_UP',
+        10000,
+        'PICKED_UP SSE event timeout',
+      );
+
+      // Phase 4: Send 5 distinct rider location updates ~5s apart approaching deliveryLoc
+      const pingRows = [];
+      for (let p = 1; p <= 5; p++) {
+        const frac = p * 0.18;
+        const sentLat = Number(
+          (pos.riderA.lat + (deliveryLoc.lat - pos.riderA.lat) * frac).toFixed(6),
+        );
+        const sentLng = Number(
+          (pos.riderA.lng + (deliveryLoc.lng - pos.riderA.lng) * frac).toFixed(6),
+        );
+        const sentAt = performance.now();
+
+        await requestJson(
+          `${baseUrl}/api/riders/${rider.id}/location`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
+            body: JSON.stringify({ lat: sentLat, lng: sentLng }),
+          },
+          `ping${p}(tracking)`,
+          200,
+        );
+
+        const locEv = await stream2.waitFor(
+          (e) =>
+            e.event === 'rider_location' &&
+            e.data.location &&
+            Math.abs(e.data.location.lat - sentLat) < 0.0001 &&
+            Math.abs(e.data.location.lng - sentLng) < 0.0001,
+          10000,
+          `Ping ${p} rider_location SSE timeout`,
+        );
+        const latencyMs = Math.round(locEv.receivedAt - sentAt);
+        pingRows.push({
+          ping: p,
+          sent: `${sentLat}, ${sentLng}`,
+          received: `${locEv.data.location.lat}, ${locEv.data.location.lng}`,
+          latencyMs,
+          etaSeconds: locEv.data.eta_seconds,
+          distanceMeters: locEv.data.distance_meters,
+          result: 'PASS',
+        });
+
+        if (p < 5) await new Promise((r) => setTimeout(r, 4500));
+      }
+
+      if (pingRows[4].etaSeconds >= pingRows[0].etaSeconds) {
+        throw new Error(
+          `ETA did not decrease: ping1=${pingRows[0].etaSeconds}s ping5=${pingRows[4].etaSeconds}s`,
+        );
+      }
+
+      await requestJson(
+        `${baseUrl}/api/orders/${order.id}/status`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
+          body: JSON.stringify({ status: 'DELIVERED' }),
+        },
+        'deliverOrder(tracking)',
+        200,
+      );
+
+      const delEv = await stream2.waitFor(
+        (e) => e.event === 'delivered',
+        10000,
+        'delivered SSE timeout',
+      );
+      await Promise.race([stream2.readLoop, new Promise((r) => setTimeout(r, 5000))]);
+
+      if (delEv.data.eta_seconds !== 0 || delEv.data.location !== null) {
+        throw new Error(`Invalid delivered payload: ${JSON.stringify(delEv.data)}`);
+      }
+      if (!stream2.isClosedNormally()) {
+        throw new Error('SSE stream did not close normally after delivered event');
+      }
+
+      const assignCount = stream2.events.filter((e) => e.event === 'rider_assigned').length;
+      const etaCount = stream2.events.filter((e) => e.event === 'eta_updated').length;
+      const delCount = stream2.events.filter((e) => e.event === 'delivered').length;
+      const names = stream2.events.map((e) => e.event);
+
+      console.log('TRACKING_5_PING_TABLE:', JSON.stringify(pingRows));
+      console.log(
+        `PASS Production SSE Tracking E2E (readyId: ${readyEventId}, replayedAssignId: ${replayedAssign.id}, assignCount: ${assignCount}, matchedPings: ${pingRows.length}, etaUpdates: ${etaCount}, deliveredCount: ${delCount}, events: ${names.join(' -> ')})`,
+      );
+    } finally {
+      stream2.ac.abort();
+      await Promise.allSettled([stream2.readLoop]);
     }
-    console.log(`PASS Production SSE Tracking E2E (events: ${names.join(' -> ')})`);
   }
 }
 
