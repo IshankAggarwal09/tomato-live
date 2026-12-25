@@ -357,6 +357,32 @@ export const openApiSpec = {
         },
       },
     },
+    '/api/orders/{id}/track': {
+      get: {
+        tags: ['Orders'],
+        operationId: 'trackOrder',
+        summary: 'Live order tracking and dynamic ETA via Server-Sent Events (CUSTOMER/ADMIN JWT)',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+          { name: 'Last-Event-ID', in: 'header', required: false, schema: { type: 'string' } },
+        ],
+        responses: {
+          '200': {
+            description:
+              'SSE stream (snapshot, order_status, rider_assigned, rider_location, eta_updated, rider_offline, delivered, cancelled)',
+            content: {
+              'text/event-stream': {
+                schema: { type: 'string' },
+              },
+            },
+          },
+          '401': { description: 'Unauthorized' },
+          '403': { description: 'Forbidden' },
+          '404': { description: 'Order not found' },
+        },
+      },
+    },
     '/api/orders/{id}/status': {
       post: {
         tags: ['Orders'],
