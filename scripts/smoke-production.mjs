@@ -16,6 +16,7 @@ const KNOWN_FLAGS = new Set([
   '--with-expiry',
   '--with-tracking',
   '--with-support',
+  '--require-ai',
 ]);
 for (const arg of process.argv.slice(2)) {
   if (!KNOWN_FLAGS.has(arg)) {
@@ -34,6 +35,7 @@ const withDispatch = process.argv.includes('--with-dispatch');
 const withExpiry = process.argv.includes('--with-expiry');
 const withTracking = process.argv.includes('--with-tracking');
 const withSupport = process.argv.includes('--with-support');
+const requireAi = process.argv.includes('--require-ai');
 
 async function checkEndpoint(path, expectedStatus, expectedContentType, checkBody) {
   const start = performance.now();
@@ -1027,6 +1029,17 @@ async function main() {
 
     const supportRows = [];
     const askAndRecord = async (question, expectedStatus) => {
+      const { body: orderState } = await requestJson(
+        `${baseUrl}/api/orders/${order.id}`,
+        { headers: { Authorization: `Bearer ${cust1Token}` } },
+        `getOrderBeforeSupport(${question})`,
+        200,
+      );
+      const actualStatus = orderState.status;
+      if (actualStatus !== expectedStatus) {
+        throw new Error(`Expected order status ${expectedStatus}, got ${actualStatus}`);
+      }
+
       const { body, elapsedMs } = await requestJson(
         `${baseUrl}/api/support/ask`,
         {
@@ -1038,12 +1051,15 @@ async function main() {
         200,
         15000,
       );
-      if (body.status !== expectedStatus) {
-        throw new Error(`Expected status ${expectedStatus}, got ${body.status}`);
+      if (body.status !== actualStatus) {
+        throw new Error(`Support status ${body.status} != actual ${actualStatus}`);
+      }
+      if (requireAi && body.mode !== 'ai') {
+        throw new Error(`--require-ai failed for "${question}": got mode=${body.mode}`);
       }
       supportRows.push({
         question,
-        actualStatus: expectedStatus,
+        actualStatus,
         returnedStatus: body.status,
         mode: body.mode,
         tools: body.tools_used,
