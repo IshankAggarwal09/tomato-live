@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { Env } from '../../config/env.js';
 import { BadRequestError } from '../../lib/errors.js';
 import { authenticate, requireRoles } from '../auth/auth.middleware.js';
+import { rateLimitByActor } from '../rateLimit/rateLimit.middleware.js';
 import { createOrder, getOrderDetails, transitionOrderStatus } from './orders.service.js';
 import { createOrderSchema, updateOrderStatusSchema } from './orders.validation.js';
 
@@ -17,6 +18,7 @@ export function createOrdersRouter(config: Env, pool: Pool): Router {
     '/',
     auth,
     requireRoles('CUSTOMER'),
+    rateLimitByActor(config, pool, 'order_create'),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const rawKey = req.header('idempotency-key');

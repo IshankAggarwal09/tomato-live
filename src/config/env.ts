@@ -52,6 +52,17 @@ const envSchema = z
       .default('true')
       .transform((v) => v === 'true'),
     AI_SUPPORT_TIMEOUT_MS: z.coerce.number().int().min(500).max(30000).default(5000),
+
+    RATE_LIMIT_ENABLED: z
+      .enum(['true', 'false'])
+      .default('true')
+      .transform((v) => v === 'true'),
+    RATE_LIMIT_SUPPORT_MAX: z.coerce.number().int().min(1).max(10000).default(10),
+    RATE_LIMIT_SUPPORT_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86400).default(60),
+    RATE_LIMIT_PROFILE_MAX: z.coerce.number().int().min(1).max(10000).default(10),
+    RATE_LIMIT_PROFILE_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86400).default(60),
+    RATE_LIMIT_ORDER_CREATE_MAX: z.coerce.number().int().min(1).max(100000).default(600),
+    RATE_LIMIT_ORDER_CREATE_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86400).default(60),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === 'production') {

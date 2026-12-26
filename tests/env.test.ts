@@ -32,6 +32,13 @@ describe('Environment configuration', () => {
       GROQ_MODEL: 'openai/gpt-oss-20b',
       AI_SUPPORT_ENABLED: true,
       AI_SUPPORT_TIMEOUT_MS: 5000,
+      RATE_LIMIT_ENABLED: true,
+      RATE_LIMIT_SUPPORT_MAX: 10,
+      RATE_LIMIT_SUPPORT_WINDOW_SECONDS: 60,
+      RATE_LIMIT_PROFILE_MAX: 10,
+      RATE_LIMIT_PROFILE_WINDOW_SECONDS: 60,
+      RATE_LIMIT_ORDER_CREATE_MAX: 600,
+      RATE_LIMIT_ORDER_CREATE_WINDOW_SECONDS: 60,
     });
   });
 

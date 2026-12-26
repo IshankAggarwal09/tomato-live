@@ -2,6 +2,7 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 import type { Pool } from 'pg';
 import type { Env } from '../../config/env.js';
 import { authenticate, requireRoles } from '../auth/auth.middleware.js';
+import { rateLimitByActor } from '../rateLimit/rateLimit.middleware.js';
 import { createGroqSupportProvider, type SupportAiProvider } from './support.provider.js';
 import { askSupport } from './support.service.js';
 import { supportAskSchema } from './support.validation.js';
@@ -19,6 +20,7 @@ export function createSupportRouter(
     '/ask',
     authenticate(config, pool),
     requireRoles('CUSTOMER', 'ADMIN'),
+    rateLimitByActor(config, pool, 'support_ask'),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = supportAskSchema.parse(req.body);

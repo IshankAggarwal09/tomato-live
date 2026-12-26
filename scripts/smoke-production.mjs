@@ -17,6 +17,7 @@ const KNOWN_FLAGS = new Set([
   '--with-tracking',
   '--with-support',
   '--require-ai',
+  '--with-rate-limit',
 ]);
 for (const arg of process.argv.slice(2)) {
   if (!KNOWN_FLAGS.has(arg)) {
@@ -36,6 +37,7 @@ const withExpiry = process.argv.includes('--with-expiry');
 const withTracking = process.argv.includes('--with-tracking');
 const withSupport = process.argv.includes('--with-support');
 const requireAi = process.argv.includes('--require-ai');
+const withRateLimit = process.argv.includes('--with-rate-limit');
 
 async function checkEndpoint(path, expectedStatus, expectedContentType, checkBody) {
   const start = performance.now();
@@ -1204,6 +1206,64 @@ async function main() {
 
     console.log('SUPPORT_SMOKE_TABLE:', JSON.stringify(supportRows));
     console.log(`PASS Production M7 AI Support E2E (runId: ${runId}, orderId: ${order.id})`);
+  }
+
+  if (withRateLimit) {
+    const center = generateIsolatedTestArea(4);
+    const { body: evalData } = await requestJson(
+      `${baseUrl}/api/eval/actors`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          riders: 0,
+          restaurants: 0,
+          customers: 2,
+          near: center,
+          rider_capacity: 2,
+        }),
+      },
+      'evalActors(rateLimit)',
+      200,
+      15000,
+    );
+    const custAToken = evalData.customers[0].token;
+    const custBToken = evalData.customers[1].token;
+
+    for (let i = 1; i <= 10; i++) {
+      await requestJson(
+        `${baseUrl}/api/auth/me`,
+        { headers: { Authorization: `Bearer ${custAToken}` } },
+        `rateLimitAllowed(${i})`,
+        200,
+      );
+    }
+
+    const limitedRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${custAToken}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (limitedRes.status !== 429) {
+      throw new Error(`Expected 429 on 11th request, got ${limitedRes.status}`);
+    }
+    const limitedBody = await limitedRes.json();
+    if (limitedBody?.error?.code !== 'RATE_LIMIT_EXCEEDED') {
+      throw new Error(`Expected RATE_LIMIT_EXCEEDED, got ${JSON.stringify(limitedBody)}`);
+    }
+    if (limitedRes.headers.get('x-ratelimit-remaining') !== '0') {
+      throw new Error('Expected X-RateLimit-Remaining=0');
+    }
+
+    await requestJson(
+      `${baseUrl}/api/auth/me`,
+      { headers: { Authorization: `Bearer ${custBToken}` } },
+      'rateLimitActorBIsolation',
+      200,
+    );
+
+    console.log(
+      'PASS Production Distributed Rate Limiting (10x 200 -> 429 RATE_LIMIT_EXCEEDED, Actor B 200)',
+    );
   }
 }
 
