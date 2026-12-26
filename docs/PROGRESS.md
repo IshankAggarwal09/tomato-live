@@ -73,3 +73,9 @@
 3. **Simulator**: 200 orders and 100 moving riders.
 4. **Evaluation Load Test**: 300 orders in 120 seconds.
 5. **Remaining Bonus Features & Scheduled Recovery Verification**.
+
+## Day 4 and Day 5 handover
+
+At the start of the final review, revision `64fff8b` included M1–M7, dispatch race tests, simulator profiles, fixed-window rate limits, two-order route planning, surge-aware search and authenticated pressure analytics. The last reported Day 4 local suite had 96 unit and 53 integration tests. The production smoke report covered actor creation, movement, payments, dispatch and expiry, SSE reconnect, Groq tool selection, rate limiting, batching and surge. These results were recorded before the final review.
+
+Day 5 focuses on release evidence, smoke fixture recovery and user-facing documentation. Verify dependency advisories, history scan results and scheduled recovery separately. A successful deployment alone does not confirm an autonomous recovery invocation. Keep final verification results tied to the exact release revision.

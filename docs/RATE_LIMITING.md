@@ -1,25 +1,21 @@
-# Distributed PostgreSQL Rate Limiting
+# Per-actor rate limits
 
-## Architecture
+The app uses a fixed window in PostgreSQL. Each request passing through the limiter is keyed by the authenticated actor and a route policy. All app instances share the counters. A second actor has an independent quota.
 
-- Backed by PostgreSQL table `rate_limit_buckets` (`migrations/004_rate_limit_buckets.up.sql`).
-- Atomic fixed-window counter via `INSERT ... ON CONFLICT (bucket_key, window_start) DO UPDATE SET request_count = rate_limit_buckets.request_count + 1 RETURNING request_count`.
-- Middleware: `rateLimitByActor` in `src/modules/rateLimit/rateLimit.middleware.ts`, applied after `authenticate` / `requireRoles` so quotas are isolated per authenticated actor.
+| Route                   | Maximum                       | Window in seconds                        |
+| ----------------------- | ----------------------------- | ---------------------------------------- |
+| `GET /api/auth/me`      | `RATE_LIMIT_PROFILE_MAX`      | `RATE_LIMIT_PROFILE_WINDOW_SECONDS`      |
+| `POST /api/orders`      | `RATE_LIMIT_ORDER_CREATE_MAX` | `RATE_LIMIT_ORDER_CREATE_WINDOW_SECONDS` |
+| `POST /api/support/ask` | `RATE_LIMIT_SUPPORT_MAX`      | `RATE_LIMIT_SUPPORT_WINDOW_SECONDS`      |
 
-## Endpoint Policies
+See `RATE_LIMIT_ENABLED` and the validated configuration for defaults. The limits described here do not apply to rider location writes or the order tracking stream.
 
-- `GET /api/auth/me`: `10` requests per `60` seconds (`RATE_LIMIT_PROFILE_MAX` / `RATE_LIMIT_PROFILE_WINDOW_SECONDS`).
-- `POST /api/support/ask`: `10` requests per `60` seconds (`RATE_LIMIT_SUPPORT_MAX` / `RATE_LIMIT_SUPPORT_WINDOW_SECONDS`).
-- `POST /api/orders`: `600` requests per `60` seconds (`RATE_LIMIT_ORDER_CREATE_MAX` / `RATE_LIMIT_ORDER_CREATE_WINDOW_SECONDS`).
+## Storage and contention
 
-## Response Headers & Errors
+Migration 004 defines `rate_limit_buckets`. The primary key is `(actor_id, policy)`. The upsert uses `ON CONFLICT (actor_id, policy)`. The window begins at `window_started_at`. Requests in the same window update one row atomically. A subsequent window reuses that row. Storage grows with distinct actor and policy pairs, including new evaluation actors. A separate record is not created for each time window.
 
-- `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` on all responses.
-- `Retry-After` and HTTP `429 RATE_LIMIT_EXCEEDED` when quota is exceeded.
-- HTTP `503 SERVICE_UNAVAILABLE` if the rate-limit store is unreachable.
+A fixed window limits coordination overhead but can allow closely spaced bursts across a window boundary. Very active actors can contend on their own rows. Every protected request has database overhead.
 
 ## Verification
 
-- Unit tests (`tests/rate-limit.test.ts`): 2 tests.
-- Integration tests (`tests/integration/rate-limit.test.ts`): 2 tests, including 100 concurrent requests enforcing exact quota of 10 with 90 HTTP 429s.
-- Production smoke (`npm run smoke:prod -- --with-rate-limit`): verified 10x `200` -> `429 RATE_LIMIT_EXCEEDED`, while Actor B receives `200`.
+The integration suite tests concurrent requests against one quota. `npm run smoke:prod -- --with-rate-limit` creates evaluation actors and checks that one actor receives HTTP 429 with `RATE_LIMIT_EXCEEDED` after exhausting the configured quota, while a separate actor can still use its own quota. A previously reported deployment allowed ten profile requests in that smoke flow before returning 429. Use current environment settings when interpreting results.

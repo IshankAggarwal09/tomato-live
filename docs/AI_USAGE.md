@@ -40,3 +40,13 @@
 - **M4 Reliability Audit & 30s Expiry Smoke:** Fixed generation recovery on `OBSOLETE_GENERATION` in `dispatch.consumer.ts`, made `acceptRiderOffer` atomic with a single `clock_timestamp()` CTE, added `--with-expiry` to `scripts/smoke-production.mjs`, and verified `29` unit + `30` integration = `59` passing tests.
 
 - **25 December 2026 (Day 3 Final)**: Completed M4 dispatch recovery (`@vercel/schedules`), M5 SSE tracking (`Last-Event-ID` historical replay, `drain` backpressure, JWT expiry), 5-ping production tracking smoke, and 100-connection movement benchmark (`500/500` matched deliveries, `85` total passing tests).
+
+## Day 4 and Day 5
+
+ChatGPT helped plan the support tools, simulator checks, bonus features and review steps. Antigravity assisted with implementation and testing for Groq selection, delay classification, simulator timing, rate limiting, batching and surge. Simulator accounting was revised after the original logic counted completed offers as expired. A separate timing change decoupled rider polling from GPS updates.
+
+The IDE handover on Day 5 reviewed the repository and identified outdated documentation. Its security review stopped before producing a complete report. ChatGPT then prepared a local audit utility, proposed smoke fixture cleanup with mocked regression checks, and drafted the release documentation. Tool output is reviewed separately from actual deployment evidence.
+
+The runtime AI provider is Groq. It selects allowed read-only support tools. Application code checks access, binds calls to the requested order and constructs the answer from database results. A deterministic fallback is available when selection fails. The development assistants do not participate in customer requests.
+
+The first proposed smoke cleanup conflicted with existing local changes. The release check retains the IDE edits and runs their tests in an isolated copy. ChatGPT helped prepare the verification script and the documentation. No generated test output is treated as evidence of a live deployment.
