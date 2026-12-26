@@ -1,10 +1,14 @@
 import type { DatabaseError, Pool } from 'pg';
 import { findNearbyEligibleRiders } from '../../db/queries/nearbyRiders.js';
 import { withDeadlockRetry } from '../../db/transaction.js';
+import { getOrderBatchInput } from '../batching/batching.repository.js';
+import { evaluateRiderBatchCompatibility } from '../batching/batching.service.js';
+import type { BatchingConfig } from '../batching/batching.types.js';
 
 export interface DispatchOptions {
   radiusMeters: number;
   retryBackoffMs: number;
+  batching?: BatchingConfig;
 }
 
 const PROGRESSIVE_BACKOFF_MS = [2000, 4000, 8000, 15000, 30000, 60000] as const;
@@ -165,93 +169,158 @@ export async function processSingleDispatchJob(
       [order.restaurant_id],
     );
     const rest = restRes.rows[0]!;
+    const newOrderBatchInput = options.batching?.enabled
+      ? await getOrderBatchInput(client, order.id)
+      : null;
 
-    let candidates = await findNearbyEligibleRiders(client, {
-      lng: rest.lng,
-      lat: rest.lat,
-      radiusMeters: options.radiusMeters,
-      limit: 50,
-      excludeOrderId: order.id,
-    });
+    const pageSize = 50;
+    const maxPages = 4;
+    let tryExcludeHistory = true;
 
-    if (candidates.length === 0) {
-      candidates = await findNearbyEligibleRiders(client, {
-        lng: rest.lng,
-        lat: rest.lat,
-        radiusMeters: options.radiusMeters,
-        limit: 50,
-      });
-    }
+    for (let pass = 0; pass < 2; pass++) {
+      for (let page = 0; page < maxPages; page++) {
+        const candidates = await findNearbyEligibleRiders(client, {
+          lng: rest.lng,
+          lat: rest.lat,
+          radiusMeters: options.radiusMeters,
+          limit: pageSize,
+          offset: page * pageSize,
+          ...(tryExcludeHistory ? { excludeOrderId: order.id } : {}),
+        });
 
-    for (const candidate of candidates) {
-      await client.query('SAVEPOINT sp_offer');
-      try {
-        const slotRes = await client.query<{ id: string }>(
-          `SELECT rcs.id
-           FROM rider_capacity_slots rcs
-           WHERE rcs.rider_id = $1
-             AND NOT EXISTS (
-               SELECT 1 FROM rider_offers ro
-               WHERE ro.rider_id = rcs.rider_id
-                 AND ro.slot_id = rcs.id
-                 AND ro.status IN ('PENDING', 'ACCEPTED')
-             )
-           ORDER BY rcs.slot_number ASC
-           LIMIT 1
-           FOR UPDATE OF rcs SKIP LOCKED`,
-          [candidate.rider_id],
-        );
-        const slot = slotRes.rows[0];
-        if (!slot) {
-          await client.query('RELEASE SAVEPOINT sp_offer');
-          continue;
+        if (candidates.length === 0) {
+          break;
         }
 
-        const offerRes = await client.query<{ id: string; expires_at: Date }>(
-          `INSERT INTO rider_offers (order_id, rider_id, slot_id, status, round, created_at, expires_at)
-           VALUES (
-             $1, $2, $3, 'PENDING', $4,
-             statement_timestamp(),
-             statement_timestamp() + interval '30 seconds'
-           )
-           RETURNING id, expires_at`,
-          [order.id, candidate.rider_id, slot.id, job.round],
-        );
-        await client.query('RELEASE SAVEPOINT sp_offer');
+        for (const candidate of candidates) {
+          await client.query('SAVEPOINT sp_offer');
+          try {
+            // Serialize route compatibility decisions per rider across concurrent workers.
+            await client.query(
+              `SELECT pg_advisory_xact_lock(hashtext('rider_batch'), hashtext($1::text))`,
+              [candidate.rider_id],
+            );
 
-        const offer = offerRes.rows[0]!;
-        const nextGen = job.generation + 1;
-        await client.query(
-          `UPDATE dispatch_jobs
-           SET run_at = (SELECT expires_at FROM rider_offers WHERE id = $2),
-               round = round + 1,
-               generation = $3,
-               updated_at = statement_timestamp()
-           WHERE id = $1`,
-          [job.id, offer.id, nextGen],
-        );
+            if (options.batching?.enabled && newOrderBatchInput) {
+              const riderStateRes = await client.query<{
+                rider_active: boolean;
+                actor_active: boolean;
+                is_online: boolean;
+                lat: number;
+                lng: number;
+              }>(
+                `SELECT
+                   r.is_active AS rider_active,
+                   a.is_active AS actor_active,
+                   (rl.received_at > statement_timestamp() - interval '60 seconds') AS is_online,
+                   ST_Y(rl.location::geometry) AS lat,
+                   ST_X(rl.location::geometry) AS lng
+                 FROM riders r
+                 INNER JOIN actors a ON a.id = r.actor_id
+                 INNER JOIN rider_locations rl ON rl.rider_id = r.id
+                 WHERE r.id = $1`,
+                [candidate.rider_id],
+              );
+              const riderState = riderStateRes.rows[0];
+              if (
+                !riderState ||
+                !riderState.rider_active ||
+                !riderState.actor_active ||
+                !riderState.is_online
+              ) {
+                await client.query('ROLLBACK TO SAVEPOINT sp_offer');
+                await client.query('RELEASE SAVEPOINT sp_offer');
+                continue;
+              }
 
-        return {
-          outcome: 'OFFER_CREATED',
-          offerId: offer.id,
-          riderId: candidate.rider_id,
-          orderId: order.id,
-          nextGeneration: nextGen,
-          delaySeconds: 30,
-        };
-      } catch (err) {
-        await client.query('ROLLBACK TO SAVEPOINT sp_offer');
-        await client.query('RELEASE SAVEPOINT sp_offer');
-        const dbErr = err as DatabaseError;
-        if (
-          dbErr?.code === '23505' &&
-          (dbErr.constraint === 'uq_rider_offers_live_slot' ||
-            dbErr.constraint === 'uq_rider_offers_live_order')
-        ) {
-          continue;
+              const batchDecision = await evaluateRiderBatchCompatibility(client, {
+                riderId: candidate.rider_id,
+                riderLat: Number(riderState.lat),
+                riderLng: Number(riderState.lng),
+                newOrder: newOrderBatchInput,
+                config: options.batching,
+              });
+
+              if (!batchDecision.eligible) {
+                await client.query('ROLLBACK TO SAVEPOINT sp_offer');
+                await client.query('RELEASE SAVEPOINT sp_offer');
+                continue;
+              }
+            }
+
+            const slotRes = await client.query<{ id: string }>(
+              `SELECT rcs.id
+               FROM rider_capacity_slots rcs
+               WHERE rcs.rider_id = $1
+                 AND NOT EXISTS (
+                   SELECT 1 FROM rider_offers ro
+                   WHERE ro.rider_id = rcs.rider_id
+                     AND ro.slot_id = rcs.id
+                     AND ro.status IN ('PENDING', 'ACCEPTED')
+                 )
+               ORDER BY rcs.slot_number ASC
+               LIMIT 1
+               FOR UPDATE OF rcs SKIP LOCKED`,
+              [candidate.rider_id],
+            );
+            const slot = slotRes.rows[0];
+            if (!slot) {
+              await client.query('RELEASE SAVEPOINT sp_offer');
+              continue;
+            }
+
+            const offerRes = await client.query<{ id: string; expires_at: Date }>(
+              `INSERT INTO rider_offers (order_id, rider_id, slot_id, status, round, created_at, expires_at)
+               VALUES (
+                 $1, $2, $3, 'PENDING', $4,
+                 statement_timestamp(),
+                 statement_timestamp() + interval '30 seconds'
+               )
+               RETURNING id, expires_at`,
+              [order.id, candidate.rider_id, slot.id, job.round],
+            );
+            await client.query('RELEASE SAVEPOINT sp_offer');
+
+            const offer = offerRes.rows[0]!;
+            const nextGen = job.generation + 1;
+            await client.query(
+              `UPDATE dispatch_jobs
+               SET run_at = (SELECT expires_at FROM rider_offers WHERE id = $2),
+                   round = round + 1,
+                   generation = $3,
+                   updated_at = statement_timestamp()
+               WHERE id = $1`,
+              [job.id, offer.id, nextGen],
+            );
+
+            return {
+              outcome: 'OFFER_CREATED',
+              offerId: offer.id,
+              riderId: candidate.rider_id,
+              orderId: order.id,
+              nextGeneration: nextGen,
+              delaySeconds: 30,
+            };
+          } catch (err) {
+            await client.query('ROLLBACK TO SAVEPOINT sp_offer');
+            await client.query('RELEASE SAVEPOINT sp_offer');
+            const dbErr = err as DatabaseError;
+            if (
+              dbErr?.code === '23505' &&
+              (dbErr.constraint === 'uq_rider_offers_live_slot' ||
+                dbErr.constraint === 'uq_rider_offers_live_order')
+            ) {
+              continue;
+            }
+            throw err;
+          }
         }
-        throw err;
+
+        if (candidates.length < pageSize) {
+          break;
+        }
       }
+      tryExcludeHistory = false;
     }
 
     const backoffMs = getProgressiveBackoffMs(job.retry_count, options.retryBackoffMs);

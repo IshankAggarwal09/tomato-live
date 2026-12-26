@@ -11,6 +11,7 @@ export interface FindNearbyRidersInput {
   lat: number;
   radiusMeters: number;
   limit?: number;
+  offset?: number;
   asOf?: Date;
   excludeOrderId?: string;
 }
@@ -24,7 +25,8 @@ export async function findNearbyEligibleRiders(
   input: FindNearbyRidersInput,
 ): Promise<NearbyRiderCandidate[]> {
   const limit = input.limit ?? 10;
-  const params: unknown[] = [input.lng, input.lat, input.radiusMeters, limit];
+  const offset = input.offset ?? 0;
+  const params: unknown[] = [input.lng, input.lat, input.radiusMeters, limit, offset];
 
   let refTimeExpr = 'statement_timestamp()';
   if (input.asOf) {
@@ -75,7 +77,7 @@ export async function findNearbyEligibleRiders(
       ${excludeClause}
     GROUP BY r.id, rl.location
     ORDER BY distance_meters ASC, r.id ASC
-    LIMIT $4
+    LIMIT $4 OFFSET $5
   `;
 
   const result = await query<NearbyRiderCandidate>(db, sql, params);

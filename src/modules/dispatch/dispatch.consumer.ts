@@ -21,6 +21,18 @@ export async function handleDispatchQueueMessage(
     {
       radiusMeters: env.DISPATCH_RADIUS_METERS,
       retryBackoffMs: env.DISPATCH_RETRY_BACKOFF_MS,
+      batching: {
+        enabled: env.BATCHING_ENABLED,
+        maxPickupDistanceMeters: env.BATCHING_MAX_PICKUP_DISTANCE_METERS,
+        maxExtraDistanceMeters: env.BATCHING_MAX_EXTRA_DISTANCE_METERS,
+        maxExtraEtaSeconds: env.BATCHING_MAX_EXTRA_ETA_SECONDS,
+        maxBatchSize: 2,
+        etaConfig: {
+          avgSpeedKmh: env.ETA_AVG_SPEED_KMH,
+          roadFactor: env.ETA_ROAD_FACTOR,
+          pickupHandlingSeconds: env.ETA_PICKUP_HANDLING_SECONDS,
+        },
+      },
     },
     msg.generation,
   );
