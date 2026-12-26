@@ -1281,198 +1281,220 @@ async function main() {
     if (!webhookSecret) {
       throw new Error('PAYMENT_WEBHOOK_SECRET is required for --with-batching');
     }
-    const center = generateIsolatedTestArea(5);
-    const { body: evalData } = await requestJson(
-      `${baseUrl}/api/eval/actors`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          riders: 1,
-          restaurants: 1,
-          customers: 2,
-          near: center,
-          rider_capacity: 2,
-        }),
-      },
-      'evalActors(batching)',
-      200,
-      15000,
-    );
-
-    const rider = evalData.riders[0];
-    const rest = evalData.restaurants[0];
-    const customers = evalData.customers;
-
-    await requestJson(
-      `${baseUrl}/api/riders/${rider.id}/location`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
-        body: JSON.stringify({ lat: center.lat, lng: center.lng }),
-      },
-      'riderLocation(batching)',
-      200,
-    );
-
-    const { body: menu } = await requestJson(
-      `${baseUrl}/api/restaurants/${rest.id}/menu`,
-      { headers: { Authorization: `Bearer ${customers[0].token}` } },
-      'menu(batching)',
-      200,
-    );
-    const itemId = menu.items[0].id;
-
-    const orderIds = [];
-    for (let i = 0; i < 2; i++) {
-      const { body: order } = await requestJson(
-        `${baseUrl}/api/orders`,
+    const batchRegistry = new SmokeFixtureRegistry(createRunId());
+    try {
+      const center = generateIsolatedTestArea(5);
+      const { body: evalData } = await requestJson(
+        `${baseUrl}/api/eval/actors`,
         {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${customers[i].token}`,
-            'Idempotency-Key': `prod-batch-${Date.now()}-${i}`,
-          },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            restaurant_id: rest.id,
-            items: [{ menu_item_id: itemId, quantity: 1 }],
-            delivery_location: {
-              lat: center.lat + 0.002 + i * 0.0005,
-              lng: center.lng + 0.002 + i * 0.0005,
-            },
+            riders: 1,
+            restaurants: 1,
+            customers: 2,
+            near: center,
+            rider_capacity: 2,
           }),
         },
-        `createOrder(batching-${i})`,
-        201,
-      );
-      orderIds.push(order.id);
-
-      const whBody = {
-        id: `prod-batch-evt-${Date.now()}-${i}`,
-        type: 'payment.succeeded',
-        data: { order_id: order.id, amount: order.total },
-      };
-      const ts = Math.floor(Date.now() / 1000);
-      const payload = JSON.stringify(whBody);
-      const sig = createHmac('sha256', webhookSecret).update(`${ts}.${payload}`).digest('hex');
-      await requestJson(
-        `${baseUrl}/api/payments/webhook`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Signature': `t=${ts},v1=${sig}` },
-          body: payload,
-        },
-        `webhook(batching-${i})`,
+        'evalActors(batching)',
         200,
+        15000,
       );
 
-      await requestJson(
-        `${baseUrl}/api/orders/${order.id}/status`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rest.token}` },
-          body: JSON.stringify({ status: 'ACCEPTED' }),
-        },
-        `acceptOrder(batching-${i})`,
-        200,
-      );
-      await requestJson(
-        `${baseUrl}/api/orders/${order.id}/status`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rest.token}` },
-          body: JSON.stringify({ status: 'READY' }),
-        },
-        `readyOrder(batching-${i})`,
-        200,
-      );
-    }
+      const rider = evalData.riders[0];
+      const rest = evalData.restaurants[0];
+      const customers = evalData.customers;
 
-    const acceptedOrderIds = new Set();
-    for (let attempt = 0; attempt < 25 && acceptedOrderIds.size < 2; attempt++) {
-      await new Promise((r) => setTimeout(r, 1000));
-      const { body: offersData } = await requestJson(
-        `${baseUrl}/api/riders/${rider.id}/offers`,
-        { headers: { Authorization: `Bearer ${rider.token}` } },
-        'pollOffers(batching)',
-        200,
-      );
-      for (const offer of filterMatchingOffers(offersData?.offers, orderIds, acceptedOrderIds)) {
-        await requestJson(
-          `${baseUrl}/api/riders/${rider.id}/offers/${offer.offer_id}/accept`,
-          {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${rider.token}` },
-          },
-          'acceptOffer(batching)',
-          200,
-        );
-        acceptedOrderIds.add(offer.order_id);
-      }
-    }
-    if (acceptedOrderIds.size !== 2) {
-      throw new Error(`Expected 2 accepted batched offers, got ${acceptedOrderIds.size}`);
-    }
-
-    let route = (
-      await requestJson(
-        `${baseUrl}/api/riders/${rider.id}/route`,
-        { headers: { Authorization: `Bearer ${rider.token}` } },
-        'getRoute(batching)',
-        200,
-      )
-    ).body;
-    const initialSeq = validateSharedRoute(route, orderIds[0], orderIds[1]);
-    const executedSeq = [];
-    const pickedUp = new Set();
-
-    while (route.stops.length > 0) {
-      const stop = route.stops[0];
-      executedSeq.push(`${stop.type}-${stop.order_id === orderIds[0] ? 'A' : 'B'}`);
       await requestJson(
         `${baseUrl}/api/riders/${rider.id}/location`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
-          body: JSON.stringify({ lat: stop.location.lat, lng: stop.location.lng }),
+          body: JSON.stringify({ lat: center.lat, lng: center.lng }),
         },
-        `moveRider(${stop.type})`,
+        'riderLocation(batching)',
         200,
       );
-      const nextStatus = stop.type === 'PICKUP' ? 'PICKED_UP' : 'DELIVERED';
-      if (nextStatus === 'DELIVERED' && pickedUp.size < 2) {
-        throw new Error('Expected both orders to be PICKED_UP before first DELIVERY');
-      }
-      await requestJson(
-        `${baseUrl}/api/orders/${stop.order_id}/status`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
-          body: JSON.stringify({ status: nextStatus }),
-        },
-        `transition(${nextStatus})`,
+
+      const { body: menu } = await requestJson(
+        `${baseUrl}/api/restaurants/${rest.id}/menu`,
+        { headers: { Authorization: `Bearer ${customers[0].token}` } },
+        'menu(batching)',
         200,
       );
-      if (nextStatus === 'PICKED_UP') {
-        pickedUp.add(stop.order_id);
+      const itemId = menu.items[0].id;
+
+      const orderIds = [];
+      for (let i = 0; i < 2; i++) {
+        const { body: order } = await requestJson(
+          `${baseUrl}/api/orders`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${customers[i].token}`,
+              'Idempotency-Key': `prod-batch-${Date.now()}-${i}`,
+            },
+            body: JSON.stringify({
+              restaurant_id: rest.id,
+              items: [{ menu_item_id: itemId, quantity: 1 }],
+              delivery_location: {
+                lat: center.lat + 0.002 + i * 0.0005,
+                lng: center.lng + 0.002 + i * 0.0005,
+              },
+            }),
+          },
+          `createOrder(batching-${i})`,
+          201,
+        );
+        orderIds.push(order.id);
+
+        const whBody = {
+          id: `prod-batch-evt-${Date.now()}-${i}`,
+          type: 'payment.succeeded',
+          data: { order_id: order.id, amount: order.total },
+        };
+        const ts = Math.floor(Date.now() / 1000);
+        const payload = JSON.stringify(whBody);
+        const sig = createHmac('sha256', webhookSecret).update(`${ts}.${payload}`).digest('hex');
+        await requestJson(
+          `${baseUrl}/api/payments/webhook`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Signature': `t=${ts},v1=${sig}` },
+            body: payload,
+          },
+          `webhook(batching-${i})`,
+          200,
+        );
+
+        await requestJson(
+          `${baseUrl}/api/orders/${order.id}/status`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rest.token}` },
+            body: JSON.stringify({ status: 'ACCEPTED' }),
+          },
+          `acceptOrder(batching-${i})`,
+          200,
+        );
+        await requestJson(
+          `${baseUrl}/api/orders/${order.id}/status`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rest.token}` },
+            body: JSON.stringify({ status: 'READY' }),
+          },
+          `readyOrder(batching-${i})`,
+          200,
+        );
       }
-      route = (
+
+      const acceptedOrderIds = new Set();
+      for (let attempt = 0; attempt < 25 && acceptedOrderIds.size < 2; attempt++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        const { body: offersData } = await requestJson(
+          `${baseUrl}/api/riders/${rider.id}/offers`,
+          { headers: { Authorization: `Bearer ${rider.token}` } },
+          'pollOffers(batching)',
+          200,
+        );
+        for (const offer of filterMatchingOffers(offersData?.offers, orderIds, acceptedOrderIds)) {
+          await requestJson(
+            `${baseUrl}/api/riders/${rider.id}/offers/${offer.offer_id}/accept`,
+            {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${rider.token}` },
+            },
+            'acceptOffer(batching)',
+            200,
+          );
+          acceptedOrderIds.add(offer.order_id);
+        }
+      }
+      if (acceptedOrderIds.size !== 2) {
+        throw new Error(`Expected 2 accepted batched offers, got ${acceptedOrderIds.size}`);
+      }
+
+      let route = (
         await requestJson(
           `${baseUrl}/api/riders/${rider.id}/route`,
           { headers: { Authorization: `Bearer ${rider.token}` } },
-          'getRoute(batching-step)',
+          'getRoute(batching)',
           200,
         )
       ).body;
-    }
+      const initialSeq = validateSharedRoute(route, orderIds[0], orderIds[1]);
+      const executedSeq = [];
+      const pickedUp = new Set();
 
-    if (route.active_orders !== 0 || route.stops.length !== 0) {
-      throw new Error(`Expected empty final route, got ${JSON.stringify(route)}`);
+      while (route.stops.length > 0) {
+        const stop = route.stops[0];
+        executedSeq.push(`${stop.type}-${stop.order_id === orderIds[0] ? 'A' : 'B'}`);
+        await requestJson(
+          `${baseUrl}/api/riders/${rider.id}/location`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
+            body: JSON.stringify({ lat: stop.location.lat, lng: stop.location.lng }),
+          },
+          `moveRider(${stop.type})`,
+          200,
+        );
+        const nextStatus = stop.type === 'PICKUP' ? 'PICKED_UP' : 'DELIVERED';
+        if (nextStatus === 'DELIVERED' && pickedUp.size < 2) {
+          throw new Error('Expected both orders to be PICKED_UP before first DELIVERY');
+        }
+        await requestJson(
+          `${baseUrl}/api/orders/${stop.order_id}/status`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
+            body: JSON.stringify({ status: nextStatus }),
+          },
+          `transition(${nextStatus})`,
+          200,
+        );
+        if (nextStatus === 'PICKED_UP') {
+          pickedUp.add(stop.order_id);
+        }
+        route = (
+          await requestJson(
+            `${baseUrl}/api/riders/${rider.id}/route`,
+            { headers: { Authorization: `Bearer ${rider.token}` } },
+            'getRoute(batching-step)',
+            200,
+          )
+        ).body;
+      }
+
+      if (route.active_orders !== 0 || route.stops.length !== 0) {
+        throw new Error(`Expected empty final route, got ${JSON.stringify(route)}`);
+      }
+      console.log(
+        `PASS Production Two-Order Shared Route (planned=${initialSeq.join(' -> ')}, executed=${executedSeq.join(' -> ')}, bothPickedUp=true, delivered=2/2, finalActive=0)`,
+      );
+    } finally {
+      const unresolved = await batchRegistry.cleanup(async (o) => {
+        await requestJson(
+          `${baseUrl}/api/orders/${o.orderId}/status`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${o.customerToken}`,
+            },
+            body: JSON.stringify({ status: 'CANCELLED' }),
+          },
+          'cleanup(batching)',
+          200,
+        );
+      });
+      if (unresolved.length > 0) {
+        console.error('Unresolved batching smoke fixtures:', JSON.stringify(unresolved));
+      }
     }
-    console.log(
-      `PASS Production Two-Order Shared Route (planned=${initialSeq.join(' -> ')}, executed=${executedSeq.join(' -> ')}, bothPickedUp=true, delivered=2/2, finalActive=0)`,
-    );
   }
 
   if (withSurge) {
