@@ -19,6 +19,7 @@ const env = parseEnv({
   ENABLE_EVAL: 'true',
   PAYMENT_WEBHOOK_SECRET: webhookSecret,
   BATCHING_ENABLED: 'true',
+  RATE_LIMIT_ENABLED: 'false',
 });
 
 const app = createApp(env);
@@ -61,25 +62,31 @@ describe('Bonus 2B Rider Route API & Route-Aware ETA Integration Tests', () => {
     const cust1 = customers[0];
     const cust2 = customers[1];
 
+    expect(riderA.id).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(riderB.id).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(rest.id).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(cust1.id).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(cust2.id).toMatch(/^[0-9a-f-]{36}$/i);
+
     // Unauthenticated -> 401
-    const unauth = await request(app).get(`/api/riders/${riderA.rider_id}/route`);
+    const unauth = await request(app).get(`/api/riders/${riderA.id}/route`);
     expect(unauth.status).toBe(401);
 
     // Customer -> 403
     const custForbidden = await request(app)
-      .get(`/api/riders/${riderA.rider_id}/route`)
+      .get(`/api/riders/${riderA.id}/route`)
       .set('Authorization', `Bearer ${cust1.token}`);
     expect(custForbidden.status).toBe(403);
 
     // Restaurant -> 403
     const restForbidden = await request(app)
-      .get(`/api/riders/${riderA.rider_id}/route`)
+      .get(`/api/riders/${riderA.id}/route`)
       .set('Authorization', `Bearer ${rest.token}`);
     expect(restForbidden.status).toBe(403);
 
     // Another rider -> 403
     const otherRider = await request(app)
-      .get(`/api/riders/${riderA.rider_id}/route`)
+      .get(`/api/riders/${riderA.id}/route`)
       .set('Authorization', `Bearer ${riderB.token}`);
     expect(otherRider.status).toBe(403);
 
@@ -91,11 +98,11 @@ describe('Bonus 2B Rider Route API & Route-Aware ETA Integration Tests', () => {
 
     // Empty route
     const emptyRoute = await request(app)
-      .get(`/api/riders/${riderA.rider_id}/route`)
+      .get(`/api/riders/${riderA.id}/route`)
       .set('Authorization', `Bearer ${riderA.token}`);
     expect(emptyRoute.status).toBe(200);
     expect(emptyRoute.body).toEqual({
-      rider_id: riderA.rider_id,
+      rider_id: riderA.id,
       batched: false,
       active_orders: 0,
       total_distance_meters: 0,
@@ -103,14 +110,14 @@ describe('Bonus 2B Rider Route API & Route-Aware ETA Integration Tests', () => {
       stops: [],
     });
 
-    // Bring riderA online near restaurant
+    // Bring riderA online near restaurant, keep riderB offline/outside radius
     await request(app)
-      .post(`/api/riders/${riderA.rider_id}/location`)
+      .post(`/api/riders/${riderA.id}/location`)
       .set('Authorization', `Bearer ${riderA.token}`)
       .send({ lat: 12.9716, lng: 77.5946 });
 
     const menuRes = await request(app)
-      .get(`/api/restaurants/${rest.restaurant_id}/menu`)
+      .get(`/api/restaurants/${rest.id}/menu`)
       .set('Authorization', `Bearer ${cust1.token}`);
     const itemId = menuRes.body.items[0].id;
 
@@ -122,7 +129,7 @@ describe('Bonus 2B Rider Route API & Route-Aware ETA Integration Tests', () => {
         .set('Authorization', `Bearer ${cust.token}`)
         .set('Idempotency-Key', `batch-api-${idx}-${Date.now()}`)
         .send({
-          restaurant_id: rest.restaurant_id,
+          restaurant_id: rest.id,
           items: [{ menu_item_id: itemId, quantity: 1 }],
           delivery_location: { lat: 12.975 + idx * 0.001, lng: 77.598 + idx * 0.001 },
         });
@@ -131,10 +138,12 @@ describe('Bonus 2B Rider Route API & Route-Aware ETA Integration Tests', () => {
       orderIds.push(orderId);
 
       const whBody = {
-        event_id: `evt-${idx}-${Date.now()}`,
-        order_id: orderId,
-        status: 'SUCCEEDED',
-        amount_paise: oRes.body.total_minor,
+        id: `evt-${idx}-${Date.now()}`,
+        type: 'payment.succeeded',
+        data: {
+          order_id: orderId,
+          amount: oRes.body.total,
+        },
       };
       const wh = signWebhook(whBody);
       await request(app)
@@ -184,25 +193,25 @@ describe('Bonus 2B Rider Route API & Route-Aware ETA Integration Tests', () => {
 
     // Pending offers must NOT appear in GET /api/riders/:id/route
     const pendingRoute = await request(app)
-      .get(`/api/riders/${riderA.rider_id}/route`)
+      .get(`/api/riders/${riderA.id}/route`)
       .set('Authorization', `Bearer ${riderA.token}`);
     expect(pendingRoute.body.active_orders).toBe(0);
 
     // Accept both offers
     const offersRes = await request(app)
-      .get(`/api/riders/${riderA.rider_id}/offers`)
+      .get(`/api/riders/${riderA.id}/offers`)
       .set('Authorization', `Bearer ${riderA.token}`);
     expect(offersRes.body.offers.length).toBe(2);
     for (const offer of offersRes.body.offers) {
       await request(app)
-        .post(`/api/riders/${riderA.rider_id}/offers/${offer.offer_id}/accept`)
+        .post(`/api/riders/${riderA.id}/offers/${offer.offer_id}/accept`)
         .set('Authorization', `Bearer ${riderA.token}`)
         .expect(200);
     }
 
     // Batched route has 4 stops
     const batchedRoute = await request(app)
-      .get(`/api/riders/${riderA.rider_id}/route`)
+      .get(`/api/riders/${riderA.id}/route`)
       .set('Authorization', `Bearer ${riderA.token}`);
     expect(batchedRoute.status).toBe(200);
     expect(batchedRoute.body.batched).toBe(true);
@@ -210,6 +219,12 @@ describe('Bonus 2B Rider Route API & Route-Aware ETA Integration Tests', () => {
     expect(batchedRoute.body.stops.length).toBe(4);
     expect(batchedRoute.body.total_distance_meters).toBeGreaterThan(0);
     expect(batchedRoute.body.total_eta_seconds).toBeGreaterThan(0);
+
+    // Customer privacy: cust1 cannot access cust2's order
+    const crossOrder = await request(app)
+      .get(`/api/orders/${orderIds[1]}`)
+      .set('Authorization', `Bearer ${cust1.token}`);
+    expect(crossOrder.status).toBe(403);
 
     // Pick up order 1 -> 3 stops remaining
     await request(app)
@@ -219,7 +234,7 @@ describe('Bonus 2B Rider Route API & Route-Aware ETA Integration Tests', () => {
       .expect(200);
 
     const threeStops = await request(app)
-      .get(`/api/riders/${riderA.rider_id}/route`)
+      .get(`/api/riders/${riderA.id}/route`)
       .set('Authorization', `Bearer ${riderA.token}`);
     expect(threeStops.body.stops.length).toBe(3);
 
@@ -231,7 +246,7 @@ describe('Bonus 2B Rider Route API & Route-Aware ETA Integration Tests', () => {
       .expect(200);
 
     const twoStops = await request(app)
-      .get(`/api/riders/${riderA.rider_id}/route`)
+      .get(`/api/riders/${riderA.id}/route`)
       .set('Authorization', `Bearer ${riderA.token}`);
     expect(twoStops.body.stops.length).toBe(2);
     expect(twoStops.body.stops.every((s: { type: string }) => s.type === 'DELIVERY')).toBe(true);
@@ -244,7 +259,7 @@ describe('Bonus 2B Rider Route API & Route-Aware ETA Integration Tests', () => {
       .expect(200);
 
     const oneStop = await request(app)
-      .get(`/api/riders/${riderA.rider_id}/route`)
+      .get(`/api/riders/${riderA.id}/route`)
       .set('Authorization', `Bearer ${riderA.token}`);
     expect(oneStop.body.batched).toBe(false);
     expect(oneStop.body.active_orders).toBe(1);
@@ -259,7 +274,7 @@ describe('Bonus 2B Rider Route API & Route-Aware ETA Integration Tests', () => {
       .expect(200);
 
     const finalRoute = await request(app)
-      .get(`/api/riders/${riderA.rider_id}/route`)
+      .get(`/api/riders/${riderA.id}/route`)
       .set('Authorization', `Bearer ${riderA.token}`);
     expect(finalRoute.body.active_orders).toBe(0);
     expect(finalRoute.body.stops).toEqual([]);

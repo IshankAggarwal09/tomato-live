@@ -290,7 +290,7 @@ export const openApiSpec = {
         tags: ['Riders'],
         operationId: 'getRiderRoute',
         summary: 'Get authenticated rider accepted pickup and delivery route',
-        security: [{ BearerAuth: [] }],
+        security: [{ bearerAuth: [] }],
         parameters: [
           {
             name: 'id',
