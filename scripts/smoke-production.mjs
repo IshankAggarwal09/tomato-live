@@ -1481,280 +1481,307 @@ async function main() {
       throw new Error('PAYMENT_WEBHOOK_SECRET is required for --with-surge');
     }
     const registry = new SmokeFixtureRegistry(createRunId());
-    const center = generateIsolatedTestArea(6);
-    const { body: evalData } = await requestJson(
-      `${baseUrl}/api/eval/actors`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          riders: 1,
-          restaurants: 1,
-          customers: 2,
-          near: center,
-          rider_capacity: 2,
-        }),
-      },
-      'evalActors(surge)',
-      200,
-      15000,
-    );
-
-    const rider = evalData.riders[0];
-    const rest = evalData.restaurants[0];
-    const customers = evalData.customers;
-    const outerLat = center.lat + 0.054;
-    const outerLng = center.lng;
-
-    // Position rider ~6000m north (outside 5000m base radius, inside 7500m surge radius)
-    await requestJson(
-      `${baseUrl}/api/riders/${rider.id}/location`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
-        body: JSON.stringify({ lat: outerLat, lng: outerLng }),
-      },
-      'riderLocation(surge-outer)',
-      200,
-    );
-
-    const { body: menu } = await requestJson(
-      `${baseUrl}/api/restaurants/${rest.id}/menu`,
-      { headers: { Authorization: `Bearer ${customers[0].token}` } },
-      'menu(surge)',
-      200,
-    );
-    const itemId = menu.items[0].id;
-
-    const orderIds = [];
-    for (let i = 0; i < 2; i++) {
-      const { body: order } = await requestJson(
-        `${baseUrl}/api/orders`,
+    try {
+      const center = generateIsolatedTestArea(6);
+      const { body: evalData } = await requestJson(
+        `${baseUrl}/api/eval/actors`,
         {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${customers[i].token}`,
-            'Idempotency-Key': `prod-surge-${Date.now()}-${i}`,
-          },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            restaurant_id: rest.id,
-            items: [{ menu_item_id: itemId, quantity: 1 }],
-            delivery_location: { lat: center.lat + 0.002, lng: center.lng + 0.002 },
+            riders: 1,
+            restaurants: 1,
+            customers: 2,
+            near: center,
+            rider_capacity: 2,
           }),
         },
-        `createOrder(surge-${i})`,
-        201,
+        'evalActors(surge)',
+        200,
+        15000,
       );
-      orderIds.push(order.id);
-      registry.registerOrder(order.id, customers[i].token, 'PLACED');
 
-      const whBody = {
-        id: `prod-surge-evt-${Date.now()}-${i}`,
-        type: 'payment.succeeded',
-        data: { order_id: order.id, amount: order.total },
-      };
-      const ts = Math.floor(Date.now() / 1000);
-      const payload = JSON.stringify(whBody);
-      const sig = createHmac('sha256', webhookSecret).update(`${ts}.${payload}`).digest('hex');
+      const rider = evalData.riders[0];
+      const rest = evalData.restaurants[0];
+      const customers = evalData.customers;
+      const outerLat = center.lat + 0.054;
+      const outerLng = center.lng;
+
+      // Position rider ~6000m north (outside 5000m base radius, inside 7500m surge radius)
       await requestJson(
-        `${baseUrl}/api/payments/webhook`,
+        `${baseUrl}/api/riders/${rider.id}/location`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Signature': `t=${ts},v1=${sig}` },
-          body: payload,
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
+          body: JSON.stringify({ lat: outerLat, lng: outerLng }),
         },
-        `webhook(surge-${i})`,
+        'riderLocation(surge-outer)',
         200,
       );
 
-      await requestJson(
-        `${baseUrl}/api/orders/${order.id}/status`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rest.token}` },
-          body: JSON.stringify({ status: 'ACCEPTED' }),
-        },
-        `acceptOrder(surge-${i})`,
+      const { body: menu } = await requestJson(
+        `${baseUrl}/api/restaurants/${rest.id}/menu`,
+        { headers: { Authorization: `Bearer ${customers[0].token}` } },
+        'menu(surge)',
         200,
       );
-      await requestJson(
-        `${baseUrl}/api/orders/${order.id}/status`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rest.token}` },
-          body: JSON.stringify({ status: 'READY' }),
-        },
-        `readyOrder(surge-${i})`,
-        200,
-      );
-      registry.updateOrderStatus(order.id, 'READY');
-    }
+      const itemId = menu.items[0].id;
 
-    const acceptedOrderIds = new Set();
-    for (let attempt = 0; attempt < 25 && acceptedOrderIds.size < 1; attempt++) {
-      await new Promise((r) => setTimeout(r, 1000));
-      const { body: offersData } = await requestJson(
-        `${baseUrl}/api/riders/${rider.id}/offers`,
-        { headers: { Authorization: `Bearer ${rider.token}` } },
-        'pollOffers(surge-outer)',
-        200,
-      );
-      for (const offer of filterMatchingOffers(offersData?.offers, orderIds, acceptedOrderIds)) {
-        await requestJson(
-          `${baseUrl}/api/riders/${rider.id}/offers/${offer.offer_id}/accept`,
+      const orderIds = [];
+      for (let i = 0; i < 2; i++) {
+        const { body: order } = await requestJson(
+          `${baseUrl}/api/orders`,
           {
             method: 'POST',
-            headers: { Authorization: `Bearer ${rider.token}` },
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${customers[i].token}`,
+              'Idempotency-Key': `prod-surge-${Date.now()}-${i}`,
+            },
+            body: JSON.stringify({
+              restaurant_id: rest.id,
+              items: [{ menu_item_id: itemId, quantity: 1 }],
+              delivery_location: { lat: center.lat + 0.002, lng: center.lng + 0.002 },
+            }),
           },
-          'acceptOffer(surge-outer)',
+          `createOrder(surge-${i})`,
+          201,
+        );
+        orderIds.push(order.id);
+        registry.registerOrder(order.id, customers[i].token, 'PLACED');
+
+        const whBody = {
+          id: `prod-surge-evt-${Date.now()}-${i}`,
+          type: 'payment.succeeded',
+          data: { order_id: order.id, amount: order.total },
+        };
+        const ts = Math.floor(Date.now() / 1000);
+        const payload = JSON.stringify(whBody);
+        const sig = createHmac('sha256', webhookSecret).update(`${ts}.${payload}`).digest('hex');
+        await requestJson(
+          `${baseUrl}/api/payments/webhook`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Signature': `t=${ts},v1=${sig}` },
+            body: payload,
+          },
+          `webhook(surge-${i})`,
           200,
         );
-        acceptedOrderIds.add(offer.order_id);
+
+        await requestJson(
+          `${baseUrl}/api/orders/${order.id}/status`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rest.token}` },
+            body: JSON.stringify({ status: 'ACCEPTED' }),
+          },
+          `acceptOrder(surge-${i})`,
+          200,
+        );
+        await requestJson(
+          `${baseUrl}/api/orders/${order.id}/status`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rest.token}` },
+            body: JSON.stringify({ status: 'READY' }),
+          },
+          `readyOrder(surge-${i})`,
+          200,
+        );
+        registry.updateOrderStatus(order.id, 'READY');
       }
-    }
-    if (acceptedOrderIds.size === 0) {
-      throw new Error('Expected at least 1 surge-expanded offer to be accepted');
-    }
 
-    const initialRoute = (
-      await requestJson(
-        `${baseUrl}/api/riders/${rider.id}/route`,
-        { headers: { Authorization: `Bearer ${rider.token}` } },
-        'getRoute(surge-distance)',
-        200,
-      )
-    ).body;
-    const pickupStop = initialRoute.stops.find((s) => s.type === 'PICKUP');
-    if (
-      !pickupStop?.location ||
-      !Number.isFinite(pickupStop.location.lat) ||
-      !Number.isFinite(pickupStop.location.lng)
-    ) {
-      throw new Error('Missing valid pickup location in initial surge route');
-    }
-    const measuredDistanceMeters = Math.round(
-      haversineMeters(outerLat, outerLng, pickupStop.location.lat, pickupStop.location.lng),
-    );
-    if (
-      !Number.isFinite(measuredDistanceMeters) ||
-      measuredDistanceMeters <= 5000 ||
-      measuredDistanceMeters > 7500
-    ) {
-      throw new Error(
-        `Expected outer rider distance in (5000, 7500]m, got ${measuredDistanceMeters}m`,
-      );
-    }
+      const acceptedOrderIds = new Set();
+      for (let attempt = 0; attempt < 25 && acceptedOrderIds.size < 1; attempt++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        const { body: offersData } = await requestJson(
+          `${baseUrl}/api/riders/${rider.id}/offers`,
+          { headers: { Authorization: `Bearer ${rider.token}` } },
+          'pollOffers(surge-outer)',
+          200,
+        );
+        for (const offer of filterMatchingOffers(offersData?.offers, orderIds, acceptedOrderIds)) {
+          await requestJson(
+            `${baseUrl}/api/riders/${rider.id}/offers/${offer.offer_id}/accept`,
+            {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${rider.token}` },
+            },
+            'acceptOffer(surge-outer)',
+            200,
+          );
+          acceptedOrderIds.add(offer.order_id);
+        }
+      }
+      if (acceptedOrderIds.size === 0) {
+        throw new Error('Expected at least 1 surge-expanded offer to be accepted');
+      }
 
-    // Move rider inside normal radius so remaining order can be dispatched and all orders delivered
-    await requestJson(
-      `${baseUrl}/api/riders/${rider.id}/location`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
-        body: JSON.stringify({ lat: center.lat, lng: center.lng }),
-      },
-      'riderLocation(surge-inner)',
-      200,
-    );
-
-    const deliverCurrentRoute = async () => {
-      let r = (
+      const initialRoute = (
         await requestJson(
           `${baseUrl}/api/riders/${rider.id}/route`,
           { headers: { Authorization: `Bearer ${rider.token}` } },
-          'getRoute(surge-deliver)',
+          'getRoute(surge-distance)',
           200,
         )
       ).body;
-      while (r.stops.length > 0) {
-        const stop = r.stops[0];
-        await requestJson(
-          `${baseUrl}/api/riders/${rider.id}/location`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
-            body: JSON.stringify({ lat: stop.location.lat, lng: stop.location.lng }),
-          },
-          `moveRider(surge-${stop.type})`,
-          200,
+      const pickupStop = initialRoute.stops.find((s) => s.type === 'PICKUP');
+      if (
+        !pickupStop?.location ||
+        !Number.isFinite(pickupStop.location.lat) ||
+        !Number.isFinite(pickupStop.location.lng)
+      ) {
+        throw new Error('Missing valid pickup location in initial surge route');
+      }
+      const measuredDistanceMeters = Math.round(
+        haversineMeters(outerLat, outerLng, pickupStop.location.lat, pickupStop.location.lng),
+      );
+      if (
+        !Number.isFinite(measuredDistanceMeters) ||
+        measuredDistanceMeters <= 5000 ||
+        measuredDistanceMeters > 7500
+      ) {
+        throw new Error(
+          `Expected outer rider distance in (5000, 7500]m, got ${measuredDistanceMeters}m`,
         );
-        const nextStatus = stop.type === 'PICKUP' ? 'PICKED_UP' : 'DELIVERED';
-        await requestJson(
-          `${baseUrl}/api/orders/${stop.order_id}/status`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
-            body: JSON.stringify({ status: nextStatus }),
-          },
-          `transition(surge-${nextStatus})`,
-          200,
-        );
-        registry.updateOrderStatus(stop.order_id, nextStatus);
-        r = (
+      }
+
+      // Move rider inside normal radius so remaining order can be dispatched and all orders delivered
+      await requestJson(
+        `${baseUrl}/api/riders/${rider.id}/location`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
+          body: JSON.stringify({ lat: center.lat, lng: center.lng }),
+        },
+        'riderLocation(surge-inner)',
+        200,
+      );
+
+      const deliverCurrentRoute = async () => {
+        let r = (
           await requestJson(
             `${baseUrl}/api/riders/${rider.id}/route`,
             { headers: { Authorization: `Bearer ${rider.token}` } },
-            'getRoute(surge-step)',
+            'getRoute(surge-deliver)',
             200,
           )
         ).body;
-      }
-    };
+        while (r.stops.length > 0) {
+          const stop = r.stops[0];
+          await requestJson(
+            `${baseUrl}/api/riders/${rider.id}/location`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${rider.token}`,
+              },
+              body: JSON.stringify({ lat: stop.location.lat, lng: stop.location.lng }),
+            },
+            `moveRider(surge-${stop.type})`,
+            200,
+          );
+          const nextStatus = stop.type === 'PICKUP' ? 'PICKED_UP' : 'DELIVERED';
+          await requestJson(
+            `${baseUrl}/api/orders/${stop.order_id}/status`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${rider.token}`,
+              },
+              body: JSON.stringify({ status: nextStatus }),
+            },
+            `transition(surge-${nextStatus})`,
+            200,
+          );
+          registry.updateOrderStatus(stop.order_id, nextStatus);
+          r = (
+            await requestJson(
+              `${baseUrl}/api/riders/${rider.id}/route`,
+              { headers: { Authorization: `Bearer ${rider.token}` } },
+              'getRoute(surge-step)',
+              200,
+            )
+          ).body;
+        }
+      };
 
-    await deliverCurrentRoute();
+      await deliverCurrentRoute();
 
-    // Poll & deliver remaining order if not yet accepted
-    for (let attempt = 0; attempt < 20 && acceptedOrderIds.size < 2; attempt++) {
-      await new Promise((r) => setTimeout(r, 1000));
-      const { body: offersData } = await requestJson(
-        `${baseUrl}/api/riders/${rider.id}/offers`,
-        { headers: { Authorization: `Bearer ${rider.token}` } },
-        'pollOffers(surge-remaining)',
-        200,
-      );
-      for (const offer of filterMatchingOffers(offersData?.offers, orderIds, acceptedOrderIds)) {
-        await requestJson(
-          `${baseUrl}/api/riders/${rider.id}/offers/${offer.offer_id}/accept`,
-          {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${rider.token}` },
-          },
-          'acceptOffer(surge-remaining)',
+      // Poll & deliver remaining order if not yet accepted
+      for (let attempt = 0; attempt < 20 && acceptedOrderIds.size < 2; attempt++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        const { body: offersData } = await requestJson(
+          `${baseUrl}/api/riders/${rider.id}/offers`,
+          { headers: { Authorization: `Bearer ${rider.token}` } },
+          'pollOffers(surge-remaining)',
           200,
         );
-        acceptedOrderIds.add(offer.order_id);
+        for (const offer of filterMatchingOffers(offersData?.offers, orderIds, acceptedOrderIds)) {
+          await requestJson(
+            `${baseUrl}/api/riders/${rider.id}/offers/${offer.offer_id}/accept`,
+            {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${rider.token}` },
+            },
+            'acceptOffer(surge-remaining)',
+            200,
+          );
+          acceptedOrderIds.add(offer.order_id);
+        }
       }
-    }
-    await deliverCurrentRoute();
+      await deliverCurrentRoute();
 
-    for (let i = 0; i < 2; i++) {
-      const { body: ord } = await requestJson(
-        `${baseUrl}/api/orders/${orderIds[i]}`,
-        { headers: { Authorization: `Bearer ${customers[i].token}` } },
-        `verifyDelivered(surge-${i})`,
-        200,
+      for (let i = 0; i < 2; i++) {
+        const { body: ord } = await requestJson(
+          `${baseUrl}/api/orders/${orderIds[i]}`,
+          { headers: { Authorization: `Bearer ${customers[i].token}` } },
+          `verifyDelivered(surge-${i})`,
+          200,
+        );
+        if (ord.status !== 'DELIVERED') {
+          throw new Error(`Expected order ${orderIds[i]} to be DELIVERED, got ${ord.status}`);
+        }
+      }
+
+      const finalRoute = (
+        await requestJson(
+          `${baseUrl}/api/riders/${rider.id}/route`,
+          { headers: { Authorization: `Bearer ${rider.token}` } },
+          'getFinalRoute(surge)',
+          200,
+        )
+      ).body;
+      if (finalRoute.active_orders !== 0 || finalRoute.stops.length !== 0) {
+        throw new Error(`Expected empty final route, got ${JSON.stringify(finalRoute)}`);
+      }
+
+      console.log(
+        `PASS Production Surge-Aware Assignment (outerDist=${measuredDistanceMeters}m, delivered=2/2, finalActive=0)`,
       );
-      if (ord.status !== 'DELIVERED') {
-        throw new Error(`Expected order ${orderIds[i]} to be DELIVERED, got ${ord.status}`);
+    } finally {
+      const unresolved = await registry.cleanup(async (o) => {
+        await requestJson(
+          `${baseUrl}/api/orders/${o.orderId}/status`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${o.customerToken}`,
+            },
+            body: JSON.stringify({ status: 'CANCELLED' }),
+          },
+          'cleanup(surge)',
+          200,
+        );
+      });
+      if (unresolved.length > 0) {
+        console.error('Unresolved surge smoke fixtures:', JSON.stringify(unresolved));
       }
     }
-
-    const finalRoute = (
-      await requestJson(
-        `${baseUrl}/api/riders/${rider.id}/route`,
-        { headers: { Authorization: `Bearer ${rider.token}` } },
-        'getFinalRoute(surge)',
-        200,
-      )
-    ).body;
-    if (finalRoute.active_orders !== 0 || finalRoute.stops.length !== 0) {
-      throw new Error(`Expected empty final route, got ${JSON.stringify(finalRoute)}`);
-    }
-
-    console.log(
-      `PASS Production Surge-Aware Assignment (outerDist=${measuredDistanceMeters}m, delivered=2/2, finalActive=0)`,
-    );
   }
 }
 
