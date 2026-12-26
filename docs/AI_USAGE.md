@@ -1,5 +1,10 @@
 # AI Usage Log
 
+## Day 4 (26 Dec 2026) — Bonus Feature 2A
+
+- Used AI assistance to implement the pure two-order route planner (`src/modules/batching/`), PostGIS distance matrix query, per-rider advisory lock serialization in `dispatch.service.ts`, 20 unit tests, 6 PostgreSQL integration tests, and `docs/BATCHING.md`.
+- All tests, typechecks, builds, and the 20-order local simulator were executed and verified locally.
+
 ## Phase 1 — Project Foundation
 
 - **Work Performed:** Initialized `tomato-live` repository structure, TypeScript/ESLint/Prettier/Vitest configuration, Express 5 app factory, Zod env validation, Pino logging, `AppError` & centralized error handling, OpenAPI/Swagger UI, GitHub Actions CI, and Phase 1 tests.
