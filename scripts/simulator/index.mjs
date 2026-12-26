@@ -120,80 +120,91 @@ async function main() {
 
     await Promise.all(riderStates.map((r) => pingRider(r)));
 
+    const offerPollIntervals = [];
+    const locationIntervals = [];
+    let totalOfferPollRequests = 0;
+    let skippedFullCapacityPolls = 0;
+
     const riderLoops = riderStates.map(async (r) => {
       await new Promise((res) => setTimeout(res, r.staggerMs));
-      while (!stopping && lifecycle.ordersDelivered < config.orders) {
-        try {
-          // Move rider
-          if (r.activeOrders.length > 0) {
-            const target = r.activeOrders[0].deliveryLoc;
-            r.lat = Number((r.lat + (target.lat - r.lat) * 0.5).toFixed(6));
-            r.lng = Number((r.lng + (target.lng - r.lng) * 0.5).toFixed(6));
-          } else {
-            r.lat = Number((r.lat + (rng() - 0.5) * 0.0005).toFixed(6));
-            r.lng = Number((r.lng + (rng() - 0.5) * 0.0005).toFixed(6));
-          }
-          await pingRider(r);
+      let lastLocAt = performance.now();
+      let lastOfferAt = performance.now();
+      const acceptingOffers = new Set();
 
-          // Poll offers if capacity available
-          if (r.activeOrders.length < config.riderCapacity) {
-            const offRes = await httpJson(
-              `${env.baseUrl}/api/riders/${r.id}/offers`,
-              { headers: { Authorization: `Bearer ${r.token}` } },
-              metrics,
-            );
-            metrics.recordLatency('offerDiscovery', offRes.elapsedMs);
-            const offers = offRes.body?.offers ?? [];
-            for (const off of offers) {
-              if (!orderIds.has(off.order_id)) continue;
-              if (r.activeOrders.length >= config.riderCapacity) break;
-              const accRes = await httpJson(
-                `${env.baseUrl}/api/riders/${r.id}/offers/${off.offer_id}/accept`,
-                { method: 'POST', headers: { Authorization: `Bearer ${r.token}` } },
-                metrics,
-              );
-              if (accRes.ok) {
-                metrics.recordLatency('offerAccept', accRes.elapsedMs);
-                lifecycle.ordersAssigned++;
-                const meta = orderState.get(off.order_id);
-                if (meta?.readyAt) {
-                  metrics.recordLatency('readyToAssign', performance.now() - meta.readyAt);
-                }
-                r.activeOrders.push({
-                  orderId: off.order_id,
-                  status: 'ASSIGNED',
-                  deliveryLoc: meta?.deliveryLoc ?? center,
-                  stepsRemaining: 1,
-                });
-              }
+      const locationLoop = (async () => {
+        while (!stopping && lifecycle.ordersDelivered < config.orders) {
+          try {
+            const now = performance.now();
+            locationIntervals.push(now - lastLocAt);
+            lastLocAt = now;
+            if (r.activeOrders.length > 0) {
+              const target = r.activeOrders[0].deliveryLoc;
+              r.lat = Number((r.lat + (target.lat - r.lat) * 0.5).toFixed(6));
+              r.lng = Number((r.lng + (target.lng - r.lng) * 0.5).toFixed(6));
+            } else {
+              r.lat = Number((r.lat + (rng() - 0.5) * 0.0005).toFixed(6));
+              r.lng = Number((r.lng + (rng() - 0.5) * 0.0005).toFixed(6));
             }
+            await pingRider(r);
+          } catch {
+            lifecycle.unexpectedErrors++;
           }
+          await new Promise((res) => setTimeout(res, config.locationIntervalMs));
+        }
+      })();
 
-          // Progress active orders: ASSIGNED -> PICKED_UP -> DELIVERED
-          for (let i = r.activeOrders.length - 1; i >= 0; i--) {
-            const ao = r.activeOrders[i];
-            if (ao.status === 'ASSIGNED') {
-              const puRes = await httpJson(
-                `${env.baseUrl}/api/orders/${ao.orderId}/status`,
-                {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${r.token}`,
-                  },
-                  body: JSON.stringify({ status: 'PICKED_UP' }),
-                },
+      const offerLoop = (async () => {
+        while (!stopping && lifecycle.ordersDelivered < config.orders) {
+          try {
+            const now = performance.now();
+            offerPollIntervals.push(now - lastOfferAt);
+            lastOfferAt = now;
+
+            if (r.activeOrders.length < config.riderCapacity) {
+              totalOfferPollRequests++;
+              const offRes = await httpJson(
+                `${env.baseUrl}/api/riders/${r.id}/offers`,
+                { headers: { Authorization: `Bearer ${r.token}` } },
                 metrics,
               );
-              if (puRes.ok) {
-                ao.status = 'PICKED_UP';
-                lifecycle.ordersPickedUp++;
+              metrics.recordLatency('offerDiscovery', offRes.elapsedMs);
+              const offers = offRes.body?.offers ?? [];
+              for (const off of offers) {
+                if (!orderIds.has(off.order_id)) continue;
+                if (r.activeOrders.length >= config.riderCapacity) break;
+                if (acceptingOffers.has(off.offer_id)) continue;
+                acceptingOffers.add(off.offer_id);
+                const accRes = await httpJson(
+                  `${env.baseUrl}/api/riders/${r.id}/offers/${off.offer_id}/accept`,
+                  { method: 'POST', headers: { Authorization: `Bearer ${r.token}` } },
+                  metrics,
+                );
+                if (accRes.ok) {
+                  metrics.recordLatency('offerAccept', accRes.elapsedMs);
+                  lifecycle.ordersAssigned++;
+                  const meta = orderState.get(off.order_id);
+                  if (meta) {
+                    meta.assignedAt = performance.now();
+                    if (meta.readyAt) {
+                      metrics.recordLatency('readyToAssign', meta.assignedAt - meta.readyAt);
+                    }
+                  }
+                  r.activeOrders.push({
+                    orderId: off.order_id,
+                    status: 'ASSIGNED',
+                    deliveryLoc: meta?.deliveryLoc ?? center,
+                    stepsRemaining: 1,
+                  });
+                }
               }
-            } else if (ao.status === 'PICKED_UP') {
-              if (ao.stepsRemaining > 0) {
-                ao.stepsRemaining--;
-              } else {
-                const delRes = await httpJson(
+            } else {
+              skippedFullCapacityPolls++;
+            }
+
+            for (let i = r.activeOrders.length - 1; i >= 0; i--) {
+              const ao = r.activeOrders[i];
+              if (ao.status === 'ASSIGNED') {
+                const puRes = await httpJson(
                   `${env.baseUrl}/api/orders/${ao.orderId}/status`,
                   {
                     method: 'POST',
@@ -201,27 +212,51 @@ async function main() {
                       'Content-Type': 'application/json',
                       Authorization: `Bearer ${r.token}`,
                     },
-                    body: JSON.stringify({ status: 'DELIVERED' }),
+                    body: JSON.stringify({ status: 'PICKED_UP' }),
                   },
                   metrics,
                 );
-                if (delRes.ok) {
-                  lifecycle.ordersDelivered++;
-                  r.completedCount++;
-                  const meta = orderState.get(ao.orderId);
-                  if (meta?.createdAt) {
-                    metrics.recordLatency('orderCompletion', performance.now() - meta.createdAt);
+                if (puRes.ok) {
+                  ao.status = 'PICKED_UP';
+                  lifecycle.ordersPickedUp++;
+                }
+              } else if (ao.status === 'PICKED_UP') {
+                if (ao.stepsRemaining > 0) {
+                  ao.stepsRemaining--;
+                } else {
+                  const delRes = await httpJson(
+                    `${env.baseUrl}/api/orders/${ao.orderId}/status`,
+                    {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${r.token}`,
+                      },
+                      body: JSON.stringify({ status: 'DELIVERED' }),
+                    },
+                    metrics,
+                  );
+                  if (delRes.ok) {
+                    lifecycle.ordersDelivered++;
+                    r.completedCount++;
+                    const meta = orderState.get(ao.orderId);
+                    if (meta?.createdAt) {
+                      meta.deliveredAt = performance.now();
+                      metrics.recordLatency('orderCompletion', meta.deliveredAt - meta.createdAt);
+                    }
+                    r.activeOrders.splice(i, 1);
                   }
-                  r.activeOrders.splice(i, 1);
                 }
               }
             }
+          } catch {
+            lifecycle.unexpectedErrors++;
           }
-        } catch {
-          lifecycle.unexpectedErrors++;
+          await new Promise((res) => setTimeout(res, config.offerPollIntervalMs));
         }
-        await new Promise((res) => setTimeout(res, config.locationIntervalMs));
-      }
+      })();
+
+      await Promise.all([locationLoop, offerLoop]);
     });
 
     // Progress printer
@@ -387,6 +422,22 @@ async function main() {
       // ignore
     }
 
+    const { computePercentiles } = await import('./metrics.mjs');
+    const cutoffAt = simStart + config.orderArrivalWindowSeconds * 1000;
+    const states = [...orderState.values()];
+    const arrivalWindowSnapshot = {
+      windowSeconds: config.orderArrivalWindowSeconds,
+      ordersCreatedWithinWindow: states.filter((s) => s.createdAt && s.createdAt <= cutoffAt)
+        .length,
+      ordersReadyWithinWindow: states.filter((s) => s.readyAt && s.readyAt <= cutoffAt).length,
+      ordersAssignedWithinWindow: states.filter((s) => s.assignedAt && s.assignedAt <= cutoffAt)
+        .length,
+      ordersDeliveredWithinWindow: states.filter((s) => s.deliveredAt && s.deliveredAt <= cutoffAt)
+        .length,
+      ordersDeliveredDuringDrain: states.filter((s) => s.deliveredAt && s.deliveredAt > cutoffAt)
+        .length,
+    };
+
     const report = {
       runId,
       gitSha,
@@ -397,6 +448,15 @@ async function main() {
       uniqueMovingRiders,
       totalDurationMs,
       drainDurationMs,
+      polling: {
+        configuredOfferPollIntervalMs: config.offerPollIntervalMs,
+        configuredLocationIntervalMs: config.locationIntervalMs,
+        totalOfferPollRequests,
+        skippedFullCapacityPolls,
+        observedOfferPollInterval: computePercentiles(offerPollIntervals),
+        observedLocationInterval: computePercentiles(locationIntervals),
+      },
+      arrivalWindowSnapshot,
       metrics: metricSummary,
       integrity,
       workerErrorsCount: env.workerErrors.length,

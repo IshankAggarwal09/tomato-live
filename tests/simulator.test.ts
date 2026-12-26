@@ -17,6 +17,7 @@ describe('simulator config, safety, metrics, and integrity', () => {
 
     expect(() => parseSimulatorArgs(['--orders=-5'])).toThrow();
     expect(() => parseSimulatorArgs(['--riders=abc'])).toThrow();
+    expect(() => parseSimulatorArgs(['--offer-poll-ms=50'])).toThrow();
     expect(() => parseSimulatorArgs(['--unknown=1'])).toThrow();
   });
 
