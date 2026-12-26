@@ -45,6 +45,14 @@ const envSchema = z
     ETA_ROAD_FACTOR: z.coerce.number().min(1).max(3).default(1.3),
     ETA_PICKUP_HANDLING_SECONDS: z.coerce.number().int().min(0).max(1800).default(120),
 
+    BATCHING_ENABLED: z
+      .enum(['true', 'false'])
+      .default('true')
+      .transform((v) => v === 'true'),
+    BATCHING_MAX_PICKUP_DISTANCE_METERS: z.coerce.number().int().min(0).max(50000).default(1500),
+    BATCHING_MAX_EXTRA_DISTANCE_METERS: z.coerce.number().int().min(0).max(50000).default(1500),
+    BATCHING_MAX_EXTRA_ETA_SECONDS: z.coerce.number().int().min(0).max(7200).default(300),
+
     GROQ_API_KEY: z.string().trim().min(1).optional(),
     GROQ_MODEL: z.string().trim().min(1).default('openai/gpt-oss-20b'),
     AI_SUPPORT_ENABLED: z
