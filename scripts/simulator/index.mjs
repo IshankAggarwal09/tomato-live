@@ -358,6 +358,10 @@ async function main() {
       riderStates.map((r) => r.id),
       config.riderCapacity,
     );
+    for (const ms of integrity.readyToFirstOfferMs ?? []) {
+      metrics.recordLatency('readyToFirstOffer', ms);
+    }
+    delete integrity.readyToFirstOfferMs;
 
     const metricSummary = metrics.summarize();
     const uniqueMovingRiders = riderStates.filter((r) => r.pingsSent > 0).length;

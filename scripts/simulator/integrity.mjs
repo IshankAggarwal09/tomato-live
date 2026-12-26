@@ -129,6 +129,39 @@ export async function runDatabaseIntegrityAudit(pool, orderIds, riderIds, capaci
     [riderIds],
   );
 
+  const { rows: dbStageLatencies } = await pool.query(
+    `SELECT
+       EXTRACT(EPOCH FROM (MIN(ro.created_at) - MIN(ev.created_at))) * 1000 AS ready_to_first_offer_ms,
+       EXTRACT(EPOCH FROM (MIN(ro.accepted_at) - MIN(ev.created_at))) * 1000 AS ready_to_assign_ms
+     FROM orders o
+     JOIN order_events ev ON ev.order_id = o.id AND ev.event_type = 'ORDER_READY'
+     JOIN rider_offers ro ON ro.order_id = o.id
+     WHERE o.id = ANY($1::uuid[])
+     GROUP BY o.id`,
+    [orderIds],
+  );
+
+  const { rows: dispatchStats } = await pool.query(
+    `SELECT
+       COALESCE(SUM(retry_count), 0)::int AS total_retries
+     FROM dispatch_jobs
+     WHERE order_id = ANY($1::uuid[])`,
+    [orderIds],
+  );
+
+  const expiredOffers = offerRows.filter(
+    (r) => r.resolved_at && new Date(r.resolved_at).getTime() > 0,
+  ).length;
+  const slotUseCounts = new Map();
+  for (const r of offerRows) {
+    slotUseCounts.set(r.slot_index, (slotUseCounts.get(r.slot_index) ?? 0) + 1);
+  }
+  const slotReuseCount = [...slotUseCounts.values()].filter((c) => c > 1).length;
+
+  const readyToFirstOfferMs = dbStageLatencies
+    .map((r) => Number(r.ready_to_first_offer_ms))
+    .filter((n) => Number.isFinite(n) && n >= 0);
+
   const capacityAudit = auditHistoricalCapacity(offerRows, capacityLimit);
   const stats = orderStats[0];
 
@@ -142,6 +175,10 @@ export async function runDatabaseIntegrityAudit(pool, orderIds, riderIds, capaci
     leakedOffersOnDelivered: leakedOffers[0].cnt,
     activeJobsOnDelivered: activeJobs[0].cnt,
     riderLocationRows: locationRows[0].cnt,
+    dispatchRetries: dispatchStats[0].total_retries,
+    offerExpirations: expiredOffers,
+    slotReuseCount,
+    readyToFirstOfferMs,
     ...capacityAudit,
   };
 }
