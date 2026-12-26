@@ -19,6 +19,7 @@ const KNOWN_FLAGS = new Set([
   '--require-ai',
   '--with-rate-limit',
   '--with-batching',
+  '--with-surge',
 ]);
 for (const arg of process.argv.slice(2)) {
   if (!KNOWN_FLAGS.has(arg)) {
@@ -40,6 +41,7 @@ const withSupport = process.argv.includes('--with-support');
 const requireAi = process.argv.includes('--require-ai');
 const withRateLimit = process.argv.includes('--with-rate-limit');
 const withBatching = process.argv.includes('--with-batching');
+const withSurge = process.argv.includes('--with-surge');
 
 async function checkEndpoint(path, expectedStatus, expectedContentType, checkBody) {
   const start = performance.now();
@@ -1451,6 +1453,149 @@ async function main() {
     }
     console.log(
       'PASS Production Two-Order Route Batching (batched=true, 4 stops -> DELIVERED -> empty route)',
+    );
+  }
+
+  if (withSurge) {
+    const webhookSecret = process.env.PAYMENT_WEBHOOK_SECRET;
+    if (!webhookSecret) {
+      throw new Error('PAYMENT_WEBHOOK_SECRET is required for --with-surge');
+    }
+    const center = generateIsolatedTestArea(6);
+    const { body: evalData } = await requestJson(
+      `${baseUrl}/api/eval/actors`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          riders: 1,
+          restaurants: 1,
+          customers: 2,
+          near: center,
+          rider_capacity: 2,
+        }),
+      },
+      'evalActors(surge)',
+      200,
+      15000,
+    );
+
+    const rider = evalData.riders[0];
+    const rest = evalData.restaurants[0];
+    const customers = evalData.customers;
+
+    // Position rider ~6000m north (outside 5000m base radius, inside 7500m surge radius)
+    await requestJson(
+      `${baseUrl}/api/riders/${rider.id}/location`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
+        body: JSON.stringify({ lat: center.lat + 0.054, lng: center.lng }),
+      },
+      'riderLocation(surge-outer)',
+      200,
+    );
+
+    const { body: menu } = await requestJson(
+      `${baseUrl}/api/restaurants/${rest.id}/menu`,
+      { headers: { Authorization: `Bearer ${customers[0].token}` } },
+      'menu(surge)',
+      200,
+    );
+    const itemId = menu.items[0].id;
+
+    const orderIds = [];
+    for (let i = 0; i < 2; i++) {
+      const { body: order } = await requestJson(
+        `${baseUrl}/api/orders`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${customers[i].token}`,
+            'Idempotency-Key': `prod-surge-${Date.now()}-${i}`,
+          },
+          body: JSON.stringify({
+            restaurant_id: rest.id,
+            items: [{ menu_item_id: itemId, quantity: 1 }],
+            delivery_location: { lat: center.lat + 0.002, lng: center.lng + 0.002 },
+          }),
+        },
+        `createOrder(surge-${i})`,
+        201,
+      );
+      orderIds.push(order.id);
+
+      const whBody = {
+        id: `prod-surge-evt-${Date.now()}-${i}`,
+        type: 'payment.succeeded',
+        data: { order_id: order.id, amount: order.total },
+      };
+      const ts = Math.floor(Date.now() / 1000);
+      const payload = JSON.stringify(whBody);
+      const sig = createHmac('sha256', webhookSecret).update(`${ts}.${payload}`).digest('hex');
+      await requestJson(
+        `${baseUrl}/api/payments/webhook`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Signature': `t=${ts},v1=${sig}` },
+          body: payload,
+        },
+        `webhook(surge-${i})`,
+        200,
+      );
+
+      await requestJson(
+        `${baseUrl}/api/orders/${order.id}/status`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rest.token}` },
+          body: JSON.stringify({ status: 'ACCEPTED' }),
+        },
+        `acceptOrder(surge-${i})`,
+        200,
+      );
+      await requestJson(
+        `${baseUrl}/api/orders/${order.id}/status`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rest.token}` },
+          body: JSON.stringify({ status: 'READY' }),
+        },
+        `readyOrder(surge-${i})`,
+        200,
+      );
+    }
+
+    let acceptedCount = 0;
+    for (let attempt = 0; attempt < 25 && acceptedCount < 2; attempt++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const { body: offersData } = await requestJson(
+        `${baseUrl}/api/riders/${rider.id}/offers`,
+        { headers: { Authorization: `Bearer ${rider.token}` } },
+        'pollOffers(surge)',
+        200,
+      );
+      for (const offer of offersData?.offers ?? []) {
+        if (!orderIds.includes(offer.order_id)) continue;
+        await requestJson(
+          `${baseUrl}/api/riders/${rider.id}/offers/${offer.offer_id}/accept`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${rider.token}` },
+          },
+          'acceptOffer(surge)',
+          200,
+        );
+        acceptedCount++;
+      }
+    }
+    if (acceptedCount === 0) {
+      throw new Error('Expected at least 1 surge-expanded offer to be accepted');
+    }
+
+    console.log(
+      `PASS Production Surge-Aware Assignment (outer rider ~6km accepted ${acceptedCount} order(s))`,
     );
   }
 }

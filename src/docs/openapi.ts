@@ -285,6 +285,31 @@ export const openApiSpec = {
         },
       },
     },
+    '/api/admin/dispatch/pressure': {
+      get: {
+        tags: ['Admin'],
+        operationId: 'getAdminDispatchPressure',
+        summary: 'Get real-time local dispatch pressure and surge policy for a restaurant',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          {
+            name: 'restaurant_id',
+            in: 'query',
+            required: true,
+            schema: { type: 'string', format: 'uuid' },
+          },
+        ],
+        responses: {
+          '200': {
+            description: 'Local demand, supply, and adaptive surge policy',
+          },
+          '401': { description: 'Unauthorized' },
+          '403': { description: 'Forbidden (ADMIN role required)' },
+          '404': { description: 'Restaurant not found' },
+          '422': { description: 'Validation error' },
+        },
+      },
+    },
     '/api/riders/{id}/route': {
       get: {
         tags: ['Riders'],

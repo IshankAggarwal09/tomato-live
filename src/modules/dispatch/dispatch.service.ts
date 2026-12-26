@@ -211,6 +211,7 @@ export async function processSingleDispatchJob(
                   rider_active: boolean;
                   actor_active: boolean;
                   is_online: boolean;
+                  within_radius: boolean;
                   lat: number;
                   lng: number;
                 }>(
@@ -218,20 +219,26 @@ export async function processSingleDispatchJob(
                      r.is_active AS rider_active,
                      a.is_active AS actor_active,
                      (rl.received_at > statement_timestamp() - interval '60 seconds') AS is_online,
+                     ST_DWithin(
+                       rl.location,
+                       ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography,
+                       $4
+                     ) AS within_radius,
                      ST_Y(rl.location::geometry) AS lat,
                      ST_X(rl.location::geometry) AS lng
                    FROM riders r
                    INNER JOIN actors a ON a.id = r.actor_id
                    INNER JOIN rider_locations rl ON rl.rider_id = r.id
                    WHERE r.id = $1`,
-                  [candidate.rider_id],
+                  [candidate.rider_id, rest.lng, rest.lat, searchRadiusMeters],
                 );
                 const riderState = riderStateRes.rows[0];
                 if (
                   !riderState ||
                   !riderState.rider_active ||
                   !riderState.actor_active ||
-                  !riderState.is_online
+                  !riderState.is_online ||
+                  !riderState.within_radius
                 ) {
                   await client.query('ROLLBACK TO SAVEPOINT sp_offer');
                   await client.query('RELEASE SAVEPOINT sp_offer');
