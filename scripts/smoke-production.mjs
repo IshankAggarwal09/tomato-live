@@ -9,6 +9,7 @@ import {
 } from './smoke-helpers.mjs';
 import {
   filterMatchingOffers,
+  finishSmokeCleanup,
   haversineMeters,
   SmokeFixtureRegistry,
   validateSharedRoute,
@@ -48,6 +49,37 @@ const requireAi = process.argv.includes('--require-ai');
 const withRateLimit = process.argv.includes('--with-rate-limit');
 const withBatching = process.argv.includes('--with-batching');
 const withSurge = process.argv.includes('--with-surge');
+
+function createFixtureCleanupOps() {
+  return {
+    getOrder(order) {
+      return requestJson(
+        `${baseUrl}/api/orders/${order.orderId}`,
+        { headers: { Authorization: `Bearer ${order.customerToken}` } },
+        'cleanup(verify)',
+        200,
+      );
+    },
+    transition(order, status, token) {
+      return requestJson(
+        `${baseUrl}/api/orders/${order.orderId}/status`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            status,
+            ...(status === 'CANCELLED' ? { reason: 'Smoke test cleanup' } : {}),
+          }),
+        },
+        `cleanup(${status})`,
+        200,
+      );
+    },
+  };
+}
 
 async function checkEndpoint(path, expectedStatus, expectedContentType, checkBody) {
   const start = performance.now();
@@ -1282,6 +1314,7 @@ async function main() {
       throw new Error('PAYMENT_WEBHOOK_SECRET is required for --with-batching');
     }
     const batchRegistry = new SmokeFixtureRegistry(createRunId());
+    let batchingError = null;
     try {
       const center = generateIsolatedTestArea(5);
       const { body: evalData } = await requestJson(
@@ -1305,6 +1338,7 @@ async function main() {
       const rider = evalData.riders[0];
       const rest = evalData.restaurants[0];
       const customers = evalData.customers;
+      batchRegistry.registerActors({ restaurantToken: rest.token, riderToken: rider.token });
 
       await requestJson(
         `${baseUrl}/api/riders/${rider.id}/location`,
@@ -1349,6 +1383,7 @@ async function main() {
           201,
         );
         orderIds.push(order.id);
+        batchRegistry.registerOrder(order.id, customers[i].token, 'PLACED');
 
         const whBody = {
           id: `prod-batch-evt-${Date.now()}-${i}`,
@@ -1379,6 +1414,7 @@ async function main() {
           `acceptOrder(batching-${i})`,
           200,
         );
+        batchRegistry.updateOrderStatus(order.id, 'ACCEPTED');
         await requestJson(
           `${baseUrl}/api/orders/${order.id}/status`,
           {
@@ -1389,6 +1425,7 @@ async function main() {
           `readyOrder(batching-${i})`,
           200,
         );
+        batchRegistry.updateOrderStatus(order.id, 'READY');
       }
 
       const acceptedOrderIds = new Set();
@@ -1456,6 +1493,7 @@ async function main() {
           `transition(${nextStatus})`,
           200,
         );
+        batchRegistry.updateOrderStatus(stop.order_id, nextStatus);
         if (nextStatus === 'PICKED_UP') {
           pickedUp.add(stop.order_id);
         }
@@ -1475,26 +1513,10 @@ async function main() {
       console.log(
         `PASS Production Two-Order Shared Route (planned=${initialSeq.join(' -> ')}, executed=${executedSeq.join(' -> ')}, bothPickedUp=true, delivered=2/2, finalActive=0)`,
       );
-    } finally {
-      const unresolved = await batchRegistry.cleanup(async (o) => {
-        await requestJson(
-          `${baseUrl}/api/orders/${o.orderId}/status`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${o.customerToken}`,
-            },
-            body: JSON.stringify({ status: 'CANCELLED' }),
-          },
-          'cleanup(batching)',
-          200,
-        );
-      });
-      if (unresolved.length > 0) {
-        console.error('Unresolved batching smoke fixtures:', JSON.stringify(unresolved));
-      }
+    } catch (err) {
+      batchingError = err;
     }
+    await finishSmokeCleanup(batchRegistry, createFixtureCleanupOps(), batchingError);
   }
 
   if (withSurge) {
@@ -1503,6 +1525,7 @@ async function main() {
       throw new Error('PAYMENT_WEBHOOK_SECRET is required for --with-surge');
     }
     const registry = new SmokeFixtureRegistry(createRunId());
+    let surgeError = null;
     try {
       const center = generateIsolatedTestArea(6);
       const { body: evalData } = await requestJson(
@@ -1526,6 +1549,7 @@ async function main() {
       const rider = evalData.riders[0];
       const rest = evalData.restaurants[0];
       const customers = evalData.customers;
+      registry.registerActors({ restaurantToken: rest.token, riderToken: rider.token });
       const outerLat = center.lat + 0.054;
       const outerLng = center.lng;
 
@@ -1601,6 +1625,7 @@ async function main() {
           `acceptOrder(surge-${i})`,
           200,
         );
+        registry.updateOrderStatus(order.id, 'ACCEPTED');
         await requestJson(
           `${baseUrl}/api/orders/${order.id}/status`,
           {
@@ -1784,26 +1809,10 @@ async function main() {
       console.log(
         `PASS Production Surge-Aware Assignment (outerDist=${measuredDistanceMeters}m, delivered=2/2, finalActive=0)`,
       );
-    } finally {
-      const unresolved = await registry.cleanup(async (o) => {
-        await requestJson(
-          `${baseUrl}/api/orders/${o.orderId}/status`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${o.customerToken}`,
-            },
-            body: JSON.stringify({ status: 'CANCELLED' }),
-          },
-          'cleanup(surge)',
-          200,
-        );
-      });
-      if (unresolved.length > 0) {
-        console.error('Unresolved surge smoke fixtures:', JSON.stringify(unresolved));
-      }
+    } catch (err) {
+      surgeError = err;
     }
+    await finishSmokeCleanup(registry, createFixtureCleanupOps(), surgeError);
   }
 }
 
