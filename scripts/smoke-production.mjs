@@ -1301,7 +1301,7 @@ async function main() {
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
-        body: JSON.stringify({ lat: rest.location.lat, lng: rest.location.lng }),
+        body: JSON.stringify({ lat: center.lat, lng: center.lng }),
       },
       'riderLocation(batching)',
       200,
@@ -1330,8 +1330,8 @@ async function main() {
             restaurant_id: rest.id,
             items: [{ menu_item_id: itemId, quantity: 1 }],
             delivery_location: {
-              lat: rest.location.lat + 0.002 + i * 0.0005,
-              lng: rest.location.lng + 0.002 + i * 0.0005,
+              lat: center.lat + 0.002 + i * 0.0005,
+              lng: center.lng + 0.002 + i * 0.0005,
             },
           }),
         },
