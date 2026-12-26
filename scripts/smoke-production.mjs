@@ -1424,10 +1424,12 @@ async function main() {
       )
     ).body;
     const initialSeq = validateSharedRoute(route, orderIds[0], orderIds[1]);
+    const executedSeq = [];
     const pickedUp = new Set();
 
     while (route.stops.length > 0) {
       const stop = route.stops[0];
+      executedSeq.push(`${stop.type}-${stop.order_id === orderIds[0] ? 'A' : 'B'}`);
       await requestJson(
         `${baseUrl}/api/riders/${rider.id}/location`,
         {
@@ -1469,7 +1471,7 @@ async function main() {
       throw new Error(`Expected empty final route, got ${JSON.stringify(route)}`);
     }
     console.log(
-      `PASS Production Two-Order Shared Route (${initialSeq.join(' -> ')}, bothPickedUp=true, delivered=2/2, finalActive=0)`,
+      `PASS Production Two-Order Shared Route (planned=${initialSeq.join(' -> ')}, executed=${executedSeq.join(' -> ')}, bothPickedUp=true, delivered=2/2, finalActive=0)`,
     );
   }
 
@@ -1590,7 +1592,6 @@ async function main() {
     }
 
     const acceptedOrderIds = new Set();
-    let measuredDistanceMeters = null;
     for (let attempt = 0; attempt < 25 && acceptedOrderIds.size < 1; attempt++) {
       await new Promise((r) => setTimeout(r, 1000));
       const { body: offersData } = await requestJson(
@@ -1625,15 +1626,24 @@ async function main() {
       )
     ).body;
     const pickupStop = initialRoute.stops.find((s) => s.type === 'PICKUP');
-    if (pickupStop?.location) {
-      measuredDistanceMeters = Math.round(
-        haversineMeters(outerLat, outerLng, pickupStop.location.lat, pickupStop.location.lng),
+    if (
+      !pickupStop?.location ||
+      !Number.isFinite(pickupStop.location.lat) ||
+      !Number.isFinite(pickupStop.location.lng)
+    ) {
+      throw new Error('Missing valid pickup location in initial surge route');
+    }
+    const measuredDistanceMeters = Math.round(
+      haversineMeters(outerLat, outerLng, pickupStop.location.lat, pickupStop.location.lng),
+    );
+    if (
+      !Number.isFinite(measuredDistanceMeters) ||
+      measuredDistanceMeters <= 5000 ||
+      measuredDistanceMeters > 7500
+    ) {
+      throw new Error(
+        `Expected outer rider distance in (5000, 7500]m, got ${measuredDistanceMeters}m`,
       );
-      if (measuredDistanceMeters <= 5000 || measuredDistanceMeters > 7500) {
-        throw new Error(
-          `Expected outer rider distance in (5000, 7500]m, got ${measuredDistanceMeters}m`,
-        );
-      }
     }
 
     // Move rider inside normal radius so remaining order can be dispatched and all orders delivered
