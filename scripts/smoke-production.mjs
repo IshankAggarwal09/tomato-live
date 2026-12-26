@@ -7,6 +7,12 @@ import {
   pollOffersWithDeadline,
   requestJson,
 } from './smoke-helpers.mjs';
+import {
+  filterMatchingOffers,
+  haversineMeters,
+  SmokeFixtureRegistry,
+  validateSharedRoute,
+} from './smoke-batching-surge-helpers.mjs';
 
 const KNOWN_FLAGS = new Set([
   '--with-eval',
@@ -1383,8 +1389,8 @@ async function main() {
       );
     }
 
-    let acceptedCount = 0;
-    for (let attempt = 0; attempt < 25 && acceptedCount < 2; attempt++) {
+    const acceptedOrderIds = new Set();
+    for (let attempt = 0; attempt < 25 && acceptedOrderIds.size < 2; attempt++) {
       await new Promise((r) => setTimeout(r, 1000));
       const { body: offersData } = await requestJson(
         `${baseUrl}/api/riders/${rider.id}/offers`,
@@ -1392,7 +1398,7 @@ async function main() {
         'pollOffers(batching)',
         200,
       );
-      for (const offer of offersData?.offers ?? []) {
+      for (const offer of filterMatchingOffers(offersData?.offers, orderIds, acceptedOrderIds)) {
         await requestJson(
           `${baseUrl}/api/riders/${rider.id}/offers/${offer.offer_id}/accept`,
           {
@@ -1402,57 +1408,68 @@ async function main() {
           'acceptOffer(batching)',
           200,
         );
-        acceptedCount++;
+        acceptedOrderIds.add(offer.order_id);
       }
     }
-    if (acceptedCount !== 2) {
-      throw new Error(`Expected 2 accepted batched offers, got ${acceptedCount}`);
+    if (acceptedOrderIds.size !== 2) {
+      throw new Error(`Expected 2 accepted batched offers, got ${acceptedOrderIds.size}`);
     }
 
-    const { body: route } = await requestJson(
-      `${baseUrl}/api/riders/${rider.id}/route`,
-      { headers: { Authorization: `Bearer ${rider.token}` } },
-      'getRoute(batching)',
-      200,
-    );
-    if (!route.batched || route.active_orders !== 2 || route.stops.length !== 4) {
-      throw new Error(`Unexpected batched route: ${JSON.stringify(route)}`);
-    }
-
-    for (const id of orderIds) {
+    let route = (
       await requestJson(
-        `${baseUrl}/api/orders/${id}/status`,
+        `${baseUrl}/api/riders/${rider.id}/route`,
+        { headers: { Authorization: `Bearer ${rider.token}` } },
+        'getRoute(batching)',
+        200,
+      )
+    ).body;
+    const initialSeq = validateSharedRoute(route, orderIds[0], orderIds[1]);
+    const pickedUp = new Set();
+
+    while (route.stops.length > 0) {
+      const stop = route.stops[0];
+      await requestJson(
+        `${baseUrl}/api/riders/${rider.id}/location`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
-          body: JSON.stringify({ status: 'PICKED_UP' }),
+          body: JSON.stringify({ lat: stop.location.lat, lng: stop.location.lng }),
         },
-        'pickup(batching)',
+        `moveRider(${stop.type})`,
         200,
       );
+      const nextStatus = stop.type === 'PICKUP' ? 'PICKED_UP' : 'DELIVERED';
+      if (nextStatus === 'DELIVERED' && pickedUp.size < 2) {
+        throw new Error('Expected both orders to be PICKED_UP before first DELIVERY');
+      }
       await requestJson(
-        `${baseUrl}/api/orders/${id}/status`,
+        `${baseUrl}/api/orders/${stop.order_id}/status`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
-          body: JSON.stringify({ status: 'DELIVERED' }),
+          body: JSON.stringify({ status: nextStatus }),
         },
-        'deliver(batching)',
+        `transition(${nextStatus})`,
         200,
       );
+      if (nextStatus === 'PICKED_UP') {
+        pickedUp.add(stop.order_id);
+      }
+      route = (
+        await requestJson(
+          `${baseUrl}/api/riders/${rider.id}/route`,
+          { headers: { Authorization: `Bearer ${rider.token}` } },
+          'getRoute(batching-step)',
+          200,
+        )
+      ).body;
     }
 
-    const { body: finalRoute } = await requestJson(
-      `${baseUrl}/api/riders/${rider.id}/route`,
-      { headers: { Authorization: `Bearer ${rider.token}` } },
-      'getFinalRoute(batching)',
-      200,
-    );
-    if (finalRoute.active_orders !== 0 || finalRoute.stops.length !== 0) {
-      throw new Error(`Expected empty final route, got ${JSON.stringify(finalRoute)}`);
+    if (route.active_orders !== 0 || route.stops.length !== 0) {
+      throw new Error(`Expected empty final route, got ${JSON.stringify(route)}`);
     }
     console.log(
-      'PASS Production Two-Order Route Batching (batched=true, 4 stops -> DELIVERED -> empty route)',
+      `PASS Production Two-Order Shared Route (${initialSeq.join(' -> ')}, bothPickedUp=true, delivered=2/2, finalActive=0)`,
     );
   }
 
@@ -1461,6 +1478,7 @@ async function main() {
     if (!webhookSecret) {
       throw new Error('PAYMENT_WEBHOOK_SECRET is required for --with-surge');
     }
+    const registry = new SmokeFixtureRegistry(createRunId());
     const center = generateIsolatedTestArea(6);
     const { body: evalData } = await requestJson(
       `${baseUrl}/api/eval/actors`,
@@ -1483,6 +1501,8 @@ async function main() {
     const rider = evalData.riders[0];
     const rest = evalData.restaurants[0];
     const customers = evalData.customers;
+    const outerLat = center.lat + 0.054;
+    const outerLng = center.lng;
 
     // Position rider ~6000m north (outside 5000m base radius, inside 7500m surge radius)
     await requestJson(
@@ -1490,7 +1510,7 @@ async function main() {
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
-        body: JSON.stringify({ lat: center.lat + 0.054, lng: center.lng }),
+        body: JSON.stringify({ lat: outerLat, lng: outerLng }),
       },
       'riderLocation(surge-outer)',
       200,
@@ -1525,6 +1545,7 @@ async function main() {
         201,
       );
       orderIds.push(order.id);
+      registry.registerOrder(order.id, customers[i].token, 'PLACED');
 
       const whBody = {
         id: `prod-surge-evt-${Date.now()}-${i}`,
@@ -1565,37 +1586,164 @@ async function main() {
         `readyOrder(surge-${i})`,
         200,
       );
+      registry.updateOrderStatus(order.id, 'READY');
     }
 
-    let acceptedCount = 0;
-    for (let attempt = 0; attempt < 25 && acceptedCount < 2; attempt++) {
+    const acceptedOrderIds = new Set();
+    let measuredDistanceMeters = null;
+    for (let attempt = 0; attempt < 25 && acceptedOrderIds.size < 1; attempt++) {
       await new Promise((r) => setTimeout(r, 1000));
       const { body: offersData } = await requestJson(
         `${baseUrl}/api/riders/${rider.id}/offers`,
         { headers: { Authorization: `Bearer ${rider.token}` } },
-        'pollOffers(surge)',
+        'pollOffers(surge-outer)',
         200,
       );
-      for (const offer of offersData?.offers ?? []) {
-        if (!orderIds.includes(offer.order_id)) continue;
+      for (const offer of filterMatchingOffers(offersData?.offers, orderIds, acceptedOrderIds)) {
         await requestJson(
           `${baseUrl}/api/riders/${rider.id}/offers/${offer.offer_id}/accept`,
           {
             method: 'POST',
             headers: { Authorization: `Bearer ${rider.token}` },
           },
-          'acceptOffer(surge)',
+          'acceptOffer(surge-outer)',
           200,
         );
-        acceptedCount++;
+        acceptedOrderIds.add(offer.order_id);
       }
     }
-    if (acceptedCount === 0) {
+    if (acceptedOrderIds.size === 0) {
       throw new Error('Expected at least 1 surge-expanded offer to be accepted');
     }
 
+    const initialRoute = (
+      await requestJson(
+        `${baseUrl}/api/riders/${rider.id}/route`,
+        { headers: { Authorization: `Bearer ${rider.token}` } },
+        'getRoute(surge-distance)',
+        200,
+      )
+    ).body;
+    const pickupStop = initialRoute.stops.find((s) => s.type === 'PICKUP');
+    if (pickupStop?.location) {
+      measuredDistanceMeters = Math.round(
+        haversineMeters(outerLat, outerLng, pickupStop.location.lat, pickupStop.location.lng),
+      );
+      if (measuredDistanceMeters <= 5000 || measuredDistanceMeters > 7500) {
+        throw new Error(
+          `Expected outer rider distance in (5000, 7500]m, got ${measuredDistanceMeters}m`,
+        );
+      }
+    }
+
+    // Move rider inside normal radius so remaining order can be dispatched and all orders delivered
+    await requestJson(
+      `${baseUrl}/api/riders/${rider.id}/location`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
+        body: JSON.stringify({ lat: center.lat, lng: center.lng }),
+      },
+      'riderLocation(surge-inner)',
+      200,
+    );
+
+    const deliverCurrentRoute = async () => {
+      let r = (
+        await requestJson(
+          `${baseUrl}/api/riders/${rider.id}/route`,
+          { headers: { Authorization: `Bearer ${rider.token}` } },
+          'getRoute(surge-deliver)',
+          200,
+        )
+      ).body;
+      while (r.stops.length > 0) {
+        const stop = r.stops[0];
+        await requestJson(
+          `${baseUrl}/api/riders/${rider.id}/location`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
+            body: JSON.stringify({ lat: stop.location.lat, lng: stop.location.lng }),
+          },
+          `moveRider(surge-${stop.type})`,
+          200,
+        );
+        const nextStatus = stop.type === 'PICKUP' ? 'PICKED_UP' : 'DELIVERED';
+        await requestJson(
+          `${baseUrl}/api/orders/${stop.order_id}/status`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rider.token}` },
+            body: JSON.stringify({ status: nextStatus }),
+          },
+          `transition(surge-${nextStatus})`,
+          200,
+        );
+        registry.updateOrderStatus(stop.order_id, nextStatus);
+        r = (
+          await requestJson(
+            `${baseUrl}/api/riders/${rider.id}/route`,
+            { headers: { Authorization: `Bearer ${rider.token}` } },
+            'getRoute(surge-step)',
+            200,
+          )
+        ).body;
+      }
+    };
+
+    await deliverCurrentRoute();
+
+    // Poll & deliver remaining order if not yet accepted
+    for (let attempt = 0; attempt < 20 && acceptedOrderIds.size < 2; attempt++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const { body: offersData } = await requestJson(
+        `${baseUrl}/api/riders/${rider.id}/offers`,
+        { headers: { Authorization: `Bearer ${rider.token}` } },
+        'pollOffers(surge-remaining)',
+        200,
+      );
+      for (const offer of filterMatchingOffers(offersData?.offers, orderIds, acceptedOrderIds)) {
+        await requestJson(
+          `${baseUrl}/api/riders/${rider.id}/offers/${offer.offer_id}/accept`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${rider.token}` },
+          },
+          'acceptOffer(surge-remaining)',
+          200,
+        );
+        acceptedOrderIds.add(offer.order_id);
+      }
+    }
+    await deliverCurrentRoute();
+
+    for (let i = 0; i < 2; i++) {
+      const { body: ord } = await requestJson(
+        `${baseUrl}/api/orders/${orderIds[i]}`,
+        { headers: { Authorization: `Bearer ${customers[i].token}` } },
+        `verifyDelivered(surge-${i})`,
+        200,
+      );
+      if (ord.status !== 'DELIVERED') {
+        throw new Error(`Expected order ${orderIds[i]} to be DELIVERED, got ${ord.status}`);
+      }
+    }
+
+    const finalRoute = (
+      await requestJson(
+        `${baseUrl}/api/riders/${rider.id}/route`,
+        { headers: { Authorization: `Bearer ${rider.token}` } },
+        'getFinalRoute(surge)',
+        200,
+      )
+    ).body;
+    if (finalRoute.active_orders !== 0 || finalRoute.stops.length !== 0) {
+      throw new Error(`Expected empty final route, got ${JSON.stringify(finalRoute)}`);
+    }
+
     console.log(
-      `PASS Production Surge-Aware Assignment (outer rider ~6km accepted ${acceptedCount} order(s))`,
+      `PASS Production Surge-Aware Assignment (outerDist=${measuredDistanceMeters}m, delivered=2/2, finalActive=0)`,
     );
   }
 }
