@@ -111,8 +111,12 @@ export async function runDatabaseIntegrityAudit(pool, orderIds, riderIds, capaci
 
   const { rows: offerRows } = await pool.query(
     `SELECT
+       ro.order_id,
        ro.rider_id,
        ro.slot_id AS slot_index,
+       ro.status,
+       ro.accepted_at,
+       ro.expires_at,
        ro.created_at,
        COALESCE(
          CASE WHEN ro.status IN ('EXPIRED', 'REJECTED') THEN ro.expires_at ELSE NULL END,
@@ -149,14 +153,32 @@ export async function runDatabaseIntegrityAudit(pool, orderIds, riderIds, capaci
     [orderIds],
   );
 
-  const expiredOffers = offerRows.filter(
-    (r) => r.resolved_at && new Date(r.resolved_at).getTime() > 0,
-  ).length;
-  const slotUseCounts = new Map();
+  const offerCounts = {
+    totalOffersCreated: offerRows.length,
+    pendingOffers: offerRows.filter((r) => r.status === 'PENDING').length,
+    acceptedOffers: offerRows.filter((r) => r.status === 'ACCEPTED').length,
+    completedOffers: offerRows.filter((r) => r.status === 'COMPLETED').length,
+    expiredOffers: offerRows.filter((r) => r.status === 'EXPIRED').length,
+    rejectedOffers: offerRows.filter((r) => r.status === 'REJECTED').length,
+    cancelledOffers: offerRows.filter((r) => r.status === 'CANCELLED').length,
+    historicallyAcceptedOffers: offerRows.filter((r) => r.accepted_at !== null).length,
+  };
+
+  const assignedSlotCounts = new Map();
   for (const r of offerRows) {
-    slotUseCounts.set(r.slot_index, (slotUseCounts.get(r.slot_index) ?? 0) + 1);
+    if (r.accepted_at !== null) {
+      const k = `${r.rider_id}:${r.slot_index}`;
+      assignedSlotCounts.set(k, (assignedSlotCounts.get(k) ?? 0) + 1);
+    }
   }
-  const slotReuseCount = [...slotUseCounts.values()].filter((c) => c > 1).length;
+  const distinctSlotsEverAssigned = assignedSlotCounts.size;
+  const distinctSlotsReused = [...assignedSlotCounts.values()].filter((c) => c > 1).length;
+  const totalAssignmentReuseOperations = [...assignedSlotCounts.values()].reduce(
+    (sum, c) => sum + Math.max(c - 1, 0),
+    0,
+  );
+  const maximumAssignmentsOnOneSlot =
+    assignedSlotCounts.size > 0 ? Math.max(...assignedSlotCounts.values()) : 0;
 
   const readyToFirstOfferMs = dbStageLatencies
     .map((r) => Number(r.ready_to_first_offer_ms))
@@ -176,8 +198,11 @@ export async function runDatabaseIntegrityAudit(pool, orderIds, riderIds, capaci
     activeJobsOnDelivered: activeJobs[0].cnt,
     riderLocationRows: locationRows[0].cnt,
     dispatchRetries: dispatchStats[0].total_retries,
-    offerExpirations: expiredOffers,
-    slotReuseCount,
+    ...offerCounts,
+    distinctSlotsEverAssigned,
+    distinctSlotsReused,
+    totalAssignmentReuseOperations,
+    maximumAssignmentsOnOneSlot,
     readyToFirstOfferMs,
     ...capacityAudit,
   };
