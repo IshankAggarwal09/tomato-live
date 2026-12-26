@@ -6,6 +6,7 @@ import {
   dispatchMessageSchema,
   publishDispatchMessageSafely,
 } from './dispatch.queue.js';
+import { buildSurgeConfig } from '../surge/surge.service.js';
 import { processSingleDispatchJob } from './dispatch.service.js';
 
 export async function handleDispatchQueueMessage(
@@ -33,6 +34,7 @@ export async function handleDispatchQueueMessage(
           pickupHandlingSeconds: env.ETA_PICKUP_HANDLING_SECONDS,
         },
       },
+      surge: buildSurgeConfig(env),
     },
     msg.generation,
   );

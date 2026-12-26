@@ -3,6 +3,7 @@ import { env } from '../config/env.js';
 import { closePool, getPool } from '../db/pool.js';
 import { logger } from '../lib/logger.js';
 import { processDueDispatchJobs } from '../modules/dispatch/dispatch.service.js';
+import { buildSurgeConfig } from '../modules/surge/surge.service.js';
 
 if (env.NODE_ENV === 'production') {
   throw new Error('Local polling worker must not run in production');
@@ -38,6 +39,7 @@ async function tick(): Promise<void> {
           pickupHandlingSeconds: env.ETA_PICKUP_HANDLING_SECONDS,
         },
       },
+      surge: buildSurgeConfig(env),
     });
   } catch (err) {
     logger.error({ err: err instanceof Error ? err.message : err }, 'Dispatch worker tick failed');
