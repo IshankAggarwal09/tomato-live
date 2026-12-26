@@ -179,17 +179,21 @@ export async function processSingleDispatchJob(
       : null;
 
     const pageSize = 50;
-    const maxPages = 10;
     const searchInRadius = async (searchRadiusMeters: number): Promise<DispatchOutcome | null> => {
       let tryExcludeHistory = true;
       for (let pass = 0; pass < 2; pass++) {
-        for (let page = 0; page < maxPages; page++) {
+        let afterDistanceMeters: number | undefined;
+        let afterRiderId: string | undefined;
+
+        while (true) {
           const candidates = await findNearbyEligibleRiders(client, {
             lng: rest.lng,
             lat: rest.lat,
             radiusMeters: searchRadiusMeters,
             limit: pageSize,
-            offset: page * pageSize,
+            ...(afterDistanceMeters !== undefined && afterRiderId !== undefined
+              ? { afterDistanceMeters, afterRiderId }
+              : {}),
             ...(tryExcludeHistory ? { excludeOrderId: order.id } : {}),
           });
 
@@ -206,45 +210,45 @@ export async function processSingleDispatchJob(
                 [candidate.rider_id],
               );
 
-              if (options.batching?.enabled && newOrderBatchInput) {
-                const riderStateRes = await client.query<{
-                  rider_active: boolean;
-                  actor_active: boolean;
-                  is_online: boolean;
-                  within_radius: boolean;
-                  lat: number;
-                  lng: number;
-                }>(
-                  `SELECT
-                     r.is_active AS rider_active,
-                     a.is_active AS actor_active,
-                     (rl.received_at > statement_timestamp() - interval '60 seconds') AS is_online,
-                     ST_DWithin(
-                       rl.location,
-                       ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography,
-                       $4
-                     ) AS within_radius,
-                     ST_Y(rl.location::geometry) AS lat,
-                     ST_X(rl.location::geometry) AS lng
-                   FROM riders r
-                   INNER JOIN actors a ON a.id = r.actor_id
-                   INNER JOIN rider_locations rl ON rl.rider_id = r.id
-                   WHERE r.id = $1`,
-                  [candidate.rider_id, rest.lng, rest.lat, searchRadiusMeters],
-                );
-                const riderState = riderStateRes.rows[0];
-                if (
-                  !riderState ||
-                  !riderState.rider_active ||
-                  !riderState.actor_active ||
-                  !riderState.is_online ||
-                  !riderState.within_radius
-                ) {
-                  await client.query('ROLLBACK TO SAVEPOINT sp_offer');
-                  await client.query('RELEASE SAVEPOINT sp_offer');
-                  continue;
-                }
+              const riderStateRes = await client.query<{
+                rider_active: boolean;
+                actor_active: boolean;
+                is_online: boolean;
+                within_radius: boolean;
+                lat: number;
+                lng: number;
+              }>(
+                `SELECT
+                   r.is_active AS rider_active,
+                   a.is_active AS actor_active,
+                   (rl.received_at > statement_timestamp() - interval '60 seconds') AS is_online,
+                   ST_DWithin(
+                     rl.location,
+                     ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography,
+                     $4
+                   ) AS within_radius,
+                   ST_Y(rl.location::geometry) AS lat,
+                   ST_X(rl.location::geometry) AS lng
+                 FROM riders r
+                 INNER JOIN actors a ON a.id = r.actor_id
+                 INNER JOIN rider_locations rl ON rl.rider_id = r.id
+                 WHERE r.id = $1`,
+                [candidate.rider_id, rest.lng, rest.lat, searchRadiusMeters],
+              );
+              const riderState = riderStateRes.rows[0];
+              if (
+                !riderState ||
+                !riderState.rider_active ||
+                !riderState.actor_active ||
+                !riderState.is_online ||
+                !riderState.within_radius
+              ) {
+                await client.query('ROLLBACK TO SAVEPOINT sp_offer');
+                await client.query('RELEASE SAVEPOINT sp_offer');
+                continue;
+              }
 
+              if (options.batching?.enabled && newOrderBatchInput) {
                 const batchDecision = await evaluateRiderBatchCompatibility(client, {
                   riderId: candidate.rider_id,
                   riderLat: Number(riderState.lat),
@@ -331,6 +335,9 @@ export async function processSingleDispatchJob(
           if (candidates.length < pageSize) {
             break;
           }
+          const last = candidates[candidates.length - 1]!;
+          afterDistanceMeters = Number(last.distance_meters);
+          afterRiderId = last.rider_id;
         }
         tryExcludeHistory = false;
       }

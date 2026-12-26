@@ -12,6 +12,8 @@ export interface FindNearbyRidersInput {
   radiusMeters: number;
   limit?: number;
   offset?: number;
+  afterDistanceMeters?: number;
+  afterRiderId?: string;
   asOf?: Date;
   excludeOrderId?: string;
 }
@@ -47,6 +49,21 @@ export async function findNearbyEligibleRiders(
       )`;
   }
 
+  let keysetClause = '';
+  if (input.afterDistanceMeters !== undefined && input.afterRiderId !== undefined) {
+    params.push(input.afterDistanceMeters, input.afterRiderId);
+    const distIdx = params.length - 1;
+    const idIdx = params.length;
+    keysetClause = `
+      AND (
+        ST_Distance(rl.location, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography) > $${distIdx}::double precision
+        OR (
+          ST_Distance(rl.location, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography) = $${distIdx}::double precision
+          AND r.id > $${idIdx}::uuid
+        )
+      )`;
+  }
+
   const sql = `
     SELECT
       r.id AS rider_id,
@@ -67,6 +84,7 @@ export async function findNearbyEligibleRiders(
         ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography,
         $3
       )
+      ${keysetClause}
       AND NOT EXISTS (
         SELECT 1
         FROM rider_offers ro
