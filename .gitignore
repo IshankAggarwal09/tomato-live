@@ -21,6 +21,7 @@ npm-debug.log*
 # Coverage & test artifacts
 coverage/
 .vitest/
+reports/
 
 # OS & IDE
 .DS_Store
