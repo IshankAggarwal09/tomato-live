@@ -15,6 +15,7 @@
     "smoke:prod": "node scripts/smoke-production.mjs",
     "benchmark:tracking": "tsx scripts/benchmark-tracking.mjs",
     "simulate": "tsx scripts/simulator/index.mjs",
+    "simulate:batching": "tsx scripts/simulator/index.mjs --orders=20 --riders=10 --duration=10 --drain=90 --offer-poll-ms=1000",
     "simulate:baseline": "tsx scripts/simulator/index.mjs --profile=baseline",
     "simulate:evaluation": "tsx scripts/simulator/index.mjs --profile=evaluation",
     "simulate:burst": "tsx scripts/simulator/index.mjs --profile=burst",

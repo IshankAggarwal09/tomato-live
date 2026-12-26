@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 import type { Env } from '../../config/env.js';
-import { calculateEta } from '../tracking/eta.service.js';
+import { calculateRouteAwareCustomerEta } from '../batching/batching.service.js';
 import { fetchTrackingSnapshot } from '../tracking/tracking.repository.js';
 import { classifyOrderDelay } from './delayClassifier.js';
 import { fetchSupportOrderRecord, fetchSupportOrderTimeline } from './support.repository.js';
@@ -65,21 +65,11 @@ export async function executeSupportTool(
   if (name === 'get_rider_tracking') {
     const snap = await fetchTrackingSnapshot(pool, orderId);
     if (!snap) throw new Error('Order not found');
-    const eta = calculateEta(
-      {
-        status: snap.status,
-        hasAssignedRider: Boolean(snap.assigned_rider_id),
-        riderOnline: snap.rider_online,
-        riderToRestaurantMeters: snap.rider_to_restaurant_meters,
-        restaurantToDeliveryMeters: snap.restaurant_to_delivery_meters,
-        riderToDeliveryMeters: snap.rider_to_delivery_meters,
-      },
-      {
-        avgSpeedKmh: config.ETA_AVG_SPEED_KMH,
-        roadFactor: config.ETA_ROAD_FACTOR,
-        pickupHandlingSeconds: config.ETA_PICKUP_HANDLING_SECONDS,
-      },
-    );
+    const eta = await calculateRouteAwareCustomerEta(pool, snap, {
+      avgSpeedKmh: config.ETA_AVG_SPEED_KMH,
+      roadFactor: config.ETA_ROAD_FACTOR,
+      pickupHandlingSeconds: config.ETA_PICKUP_HANDLING_SECONDS,
+    });
     return {
       name,
       result: {

@@ -285,6 +285,63 @@ export const openApiSpec = {
         },
       },
     },
+    '/api/riders/{id}/route': {
+      get: {
+        tags: ['Riders'],
+        operationId: 'getRiderRoute',
+        summary: 'Get authenticated rider accepted pickup and delivery route',
+        security: [{ BearerAuth: [] }],
+        parameters: [
+          {
+            name: 'id',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', format: 'uuid' },
+          },
+        ],
+        responses: {
+          '200': {
+            description: 'Ordered pickup and delivery stops for accepted orders',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    rider_id: { type: 'string', format: 'uuid' },
+                    batched: { type: 'boolean' },
+                    active_orders: { type: 'integer' },
+                    total_distance_meters: { type: 'integer', nullable: true },
+                    total_eta_seconds: { type: 'integer', nullable: true },
+                    stops: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          sequence: { type: 'integer' },
+                          type: { type: 'string', enum: ['PICKUP', 'DELIVERY'] },
+                          order_id: { type: 'string', format: 'uuid' },
+                          location: {
+                            type: 'object',
+                            properties: {
+                              lat: { type: 'number' },
+                              lng: { type: 'number' },
+                            },
+                          },
+                          cumulative_distance_meters: { type: 'integer', nullable: true },
+                          eta_seconds: { type: 'integer', nullable: true },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          '401': { description: 'Unauthorized' },
+          '403': { description: 'Forbidden' },
+        },
+      },
+    },
     '/api/orders': {
       post: {
         tags: ['Orders'],

@@ -9,7 +9,7 @@ import {
   reconstructHistoricalStatus,
   type HistoricalOrderEvent,
 } from './sseWriter.js';
-import { calculateEta } from './eta.service.js';
+import { calculateRouteAwareCustomerEta } from '../batching/batching.service.js';
 import {
   fetchOrderEventsSinceVersion,
   fetchTrackingSnapshot,
@@ -32,7 +32,11 @@ export interface TrackingEventPayload {
   timestamp: string;
 }
 
-function buildTrackingPayload(row: TrackingSnapshotRow, config: Env): TrackingEventPayload {
+async function buildTrackingPayload(
+  pool: Pool,
+  row: TrackingSnapshotRow,
+  config: Env,
+): Promise<TrackingEventPayload> {
   const isTerminal = row.status === 'DELIVERED' || row.status === 'CANCELLED';
   const showRiderLocation = Boolean(
     !isTerminal &&
@@ -42,21 +46,11 @@ function buildTrackingPayload(row: TrackingSnapshotRow, config: Env): TrackingEv
     row.rider_lng !== null,
   );
 
-  const eta = calculateEta(
-    {
-      status: row.status,
-      hasAssignedRider: Boolean(row.assigned_rider_id),
-      riderOnline: row.rider_online,
-      riderToRestaurantMeters: row.rider_to_restaurant_meters,
-      restaurantToDeliveryMeters: row.restaurant_to_delivery_meters,
-      riderToDeliveryMeters: row.rider_to_delivery_meters,
-    },
-    {
-      avgSpeedKmh: config.ETA_AVG_SPEED_KMH,
-      roadFactor: config.ETA_ROAD_FACTOR,
-      pickupHandlingSeconds: config.ETA_PICKUP_HANDLING_SECONDS,
-    },
-  );
+  const eta = await calculateRouteAwareCustomerEta(pool, row, {
+    avgSpeedKmh: config.ETA_AVG_SPEED_KMH,
+    roadFactor: config.ETA_ROAD_FACTOR,
+    pickupHandlingSeconds: config.ETA_PICKUP_HANDLING_SECONDS,
+  });
 
   return {
     order_id: row.order_id,
@@ -153,7 +147,7 @@ export function createTrackingRouter(config: Env, pool: Pool): Router {
         req.on('aborted', cleanup);
         res.on('close', cleanup);
 
-        const initialPayload = buildTrackingPayload(initial, config);
+        const initialPayload = await buildTrackingPayload(pool, initial, config);
         let lastEtaSeconds = initialPayload.eta_seconds;
 
         const lastEventId = req.header('last-event-id');
@@ -263,7 +257,7 @@ export function createTrackingRouter(config: Env, pool: Pool): Router {
           void fetchTrackingSnapshot(pool, orderId)
             .then(async (row) => {
               if (writer.isClosed() || !row) return;
-              const payload = buildTrackingPayload(row, config);
+              const payload = await buildTrackingPayload(pool, row, config);
               const rev = row.location_revision ?? 0;
 
               if (row.version > lastVersion) {

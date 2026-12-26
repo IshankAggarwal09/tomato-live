@@ -137,15 +137,65 @@ async function main() {
             const now = performance.now();
             locationIntervals.push(now - lastLocAt);
             lastLocAt = now;
+
             if (r.activeOrders.length > 0) {
-              const target = r.activeOrders[0].deliveryLoc;
-              r.lat = Number((r.lat + (target.lat - r.lat) * 0.5).toFixed(6));
-              r.lng = Number((r.lng + (target.lng - r.lng) * 0.5).toFixed(6));
+              const routeRes = await httpJson(
+                `${env.baseUrl}/api/riders/${r.id}/route`,
+                { headers: { Authorization: `Bearer ${r.token}` } },
+                metrics,
+              );
+              const stops = routeRes.ok && routeRes.body?.stops ? routeRes.body.stops : [];
+              const nextStop = stops[0];
+
+              if (nextStop?.location) {
+                r.lat = Number((r.lat + (nextStop.location.lat - r.lat) * 0.6).toFixed(6));
+                r.lng = Number((r.lng + (nextStop.location.lng - r.lng) * 0.6).toFixed(6));
+                await pingRider(r);
+
+                const distApproxDeg = Math.hypot(
+                  nextStop.location.lat - r.lat,
+                  nextStop.location.lng - r.lng,
+                );
+                if (distApproxDeg <= 0.003) {
+                  const targetStatus = nextStop.type === 'PICKUP' ? 'PICKED_UP' : 'DELIVERED';
+                  const stRes = await httpJson(
+                    `${env.baseUrl}/api/orders/${nextStop.order_id}/status`,
+                    {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${r.token}`,
+                      },
+                      body: JSON.stringify({ status: targetStatus }),
+                    },
+                    metrics,
+                  );
+                  if (stRes.ok) {
+                    if (targetStatus === 'PICKED_UP') {
+                      lifecycle.ordersPickedUp++;
+                      const ao = r.activeOrders.find((o) => o.orderId === nextStop.order_id);
+                      if (ao) ao.status = 'PICKED_UP';
+                    } else {
+                      lifecycle.ordersDelivered++;
+                      r.completedCount++;
+                      const meta = orderState.get(nextStop.order_id);
+                      if (meta?.createdAt) {
+                        meta.deliveredAt = performance.now();
+                        metrics.recordLatency('orderCompletion', meta.deliveredAt - meta.createdAt);
+                      }
+                      const idx = r.activeOrders.findIndex((o) => o.orderId === nextStop.order_id);
+                      if (idx !== -1) r.activeOrders.splice(idx, 1);
+                    }
+                  }
+                }
+              } else {
+                await pingRider(r);
+              }
             } else {
               r.lat = Number((r.lat + (rng() - 0.5) * 0.0005).toFixed(6));
               r.lng = Number((r.lng + (rng() - 0.5) * 0.0005).toFixed(6));
+              await pingRider(r);
             }
-            await pingRider(r);
           } catch {
             lifecycle.unexpectedErrors++;
           }
@@ -199,55 +249,6 @@ async function main() {
               }
             } else {
               skippedFullCapacityPolls++;
-            }
-
-            for (let i = r.activeOrders.length - 1; i >= 0; i--) {
-              const ao = r.activeOrders[i];
-              if (ao.status === 'ASSIGNED') {
-                const puRes = await httpJson(
-                  `${env.baseUrl}/api/orders/${ao.orderId}/status`,
-                  {
-                    method: 'POST',
-                    headers: {
-                      'Content-Type': 'application/json',
-                      Authorization: `Bearer ${r.token}`,
-                    },
-                    body: JSON.stringify({ status: 'PICKED_UP' }),
-                  },
-                  metrics,
-                );
-                if (puRes.ok) {
-                  ao.status = 'PICKED_UP';
-                  lifecycle.ordersPickedUp++;
-                }
-              } else if (ao.status === 'PICKED_UP') {
-                if (ao.stepsRemaining > 0) {
-                  ao.stepsRemaining--;
-                } else {
-                  const delRes = await httpJson(
-                    `${env.baseUrl}/api/orders/${ao.orderId}/status`,
-                    {
-                      method: 'POST',
-                      headers: {
-                        'Content-Type': 'application/json',
-                        Authorization: `Bearer ${r.token}`,
-                      },
-                      body: JSON.stringify({ status: 'DELIVERED' }),
-                    },
-                    metrics,
-                  );
-                  if (delRes.ok) {
-                    lifecycle.ordersDelivered++;
-                    r.completedCount++;
-                    const meta = orderState.get(ao.orderId);
-                    if (meta?.createdAt) {
-                      meta.deliveredAt = performance.now();
-                      metrics.recordLatency('orderCompletion', meta.deliveredAt - meta.createdAt);
-                    }
-                    r.activeOrders.splice(i, 1);
-                  }
-                }
-              }
             }
           } catch {
             lifecycle.unexpectedErrors++;
