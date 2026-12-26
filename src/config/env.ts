@@ -53,6 +53,21 @@ const envSchema = z
     BATCHING_MAX_EXTRA_DISTANCE_METERS: z.coerce.number().int().min(0).max(50000).default(1500),
     BATCHING_MAX_EXTRA_ETA_SECONDS: z.coerce.number().int().min(0).max(7200).default(300),
 
+    SURGE_ENABLED: z
+      .enum(['true', 'false'])
+      .default('true')
+      .transform((v) => v === 'true'),
+    SURGE_ZONE_RADIUS_METERS: z.coerce.number().int().min(100).max(50000).default(5000),
+    SURGE_BUSY_RATIO: z.coerce.number().positive().max(100).default(1),
+    SURGE_HIGH_RATIO: z.coerce.number().positive().max(100).default(2),
+    SURGE_CRITICAL_RATIO: z.coerce.number().positive().max(100).default(4),
+    SURGE_HIGH_RADIUS_MULTIPLIER: z.coerce.number().min(1).max(5).default(1.25),
+    SURGE_CRITICAL_RADIUS_MULTIPLIER: z.coerce.number().min(1).max(5).default(1.5),
+    SURGE_MAX_RADIUS_METERS: z.coerce.number().int().min(100).max(50000).default(7500),
+    SURGE_BUSY_RETRY_CAP_MS: z.coerce.number().int().min(500).max(60000).default(10000),
+    SURGE_HIGH_RETRY_CAP_MS: z.coerce.number().int().min(500).max(60000).default(5000),
+    SURGE_CRITICAL_RETRY_CAP_MS: z.coerce.number().int().min(500).max(60000).default(3000),
+
     GROQ_API_KEY: z.string().trim().min(1).optional(),
     GROQ_MODEL: z.string().trim().min(1).default('openai/gpt-oss-20b'),
     AI_SUPPORT_ENABLED: z
